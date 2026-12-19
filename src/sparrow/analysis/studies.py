@@ -8,6 +8,7 @@ import math
 import threading
 from pathlib import Path
 
+from ..stage1.frontier import RANGE_FIELDS, edge_hits
 from ..store import Store
 from . import records as R
 
@@ -120,28 +121,50 @@ def point_edits(store: Store, study: str, trials: list[dict]) -> dict[int, list[
     return out
 
 
+def _ranges_from_meta(meta: dict) -> dict[str, tuple[float, float]]:
+    """Search parameter bounds from study metadata (native SPARROW `search`/`targets` or imported heretic `settings`)."""
+    src = meta.get("search")
+    if not isinstance(src, dict):
+        s = meta.get("settings")
+        src = s.get("PlatoErase") if isinstance(s, dict) and isinstance(s.get("PlatoErase"), dict) else (s if isinstance(s, dict) else {})
+    out: dict[str, tuple[float, float]] = {}
+    targets = meta.get("targets")
+    for param, field_name in RANGE_FIELDS:
+        if param == "writer_span" and src.get("writer_layers"):
+            continue
+        rng = src.get(field_name)
+        if rng is None and param == "target_layer" and isinstance(targets, list) and targets:
+            rng = (min(targets), max(targets))
+        if isinstance(rng, (list, tuple)) and len(rng) == 2:
+            out[param] = (float(rng[0]), float(rng[1]))
+    return out
+
+
 def frontier_table(store: Store, study: str) -> dict:
     """Every complete trial with its Pareto rank; frontier points first (sorted by the first objective).
 
     Each point: trial, index, params, values, metrics, rank, dominated, selected (study meta), edits (stage-1 edits
-    made from it) and refined (one of those edits has children, i.e. refinement rounds).
+    made from it), refined (one of those edits has children, i.e. refinement rounds) and edges (params on range bounds).
     """
     d = load_study(store, study)
     done = [t for t in d["trials"] if t["state"] == "COMPLETE" and t["values"] and None not in t["values"]]
     ranks = pareto_ranks([t["values"] for t in done], d["directions"])
     selected = set(d["meta"].get("selected") or [])
     edits = point_edits(store, study, done)
+    ranges = _ranges_from_meta(d["meta"])
     reg = store.edits()
     points = []
     for t, r in zip(done, ranks):
         eids = edits.get(t["trial"], [])
         points.append({**t, "rank": r, "dominated": r > 1, "selected": t["trial"] in selected, "edits": eids,
-                       "refined": any(reg.children(e) for e in eids)})
+                       "refined": any(reg.children(e) for e in eids), "edges": edge_hits(t["params"], ranges)})
     points.sort(key=lambda p: (p["rank"], p["values"]))
+    edge_warnings = {p["trial"]: p["edges"] for p in points if p["rank"] == 1 and p["edges"]}
     return {"study": study, "label": d["meta"].get("label", study), "objectives": d["objectives"],
             "directions": d["directions"], "metrics": sorted({k for p in points for k in p["metrics"]}),
             "params": sorted({k for p in points for k in p["params"]}), "points": points,
-            "n_trials": len(d["trials"]), "meta": {k: v for k, v in d["meta"].items() if k != "settings"}}
+            "edge_warnings": edge_warnings, "n_trials": len(d["trials"]),
+            "meta": {k: v for k, v in d["meta"].items() if k != "settings"}}
 
 
 def trial_history(store: Store, study: str) -> dict:

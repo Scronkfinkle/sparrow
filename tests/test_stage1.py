@@ -20,12 +20,16 @@ from sparrow.stage1 import (
     Stage1Session,
     axis,
     capture,
+    edge_hits,
     fingerprint,
+    frontier_edge_warnings,
     knee,
     lowest_kl,
     pareto,
+    ranges_from_spec,
     reproduce,
     search,
+    select_within_margin,
     solve,
     within_margin,
 )
@@ -223,6 +227,43 @@ def test_pareto_synthetic():
     assert knee(front).trial == 1  # farthest from the chord between trials 4 and 0 (normalized axes)
     assert knee(Frontier.from_points([_pt(0, 0.1, 0.2), _pt(1, 0.2, 0.1)], ["refusal", "kl_first"])).trial in (0, 1)
     assert knee(Frontier([], ["refusal", "kl_first"])) is None
+
+
+def test_select_within_margin_and_edge_warnings():
+    # mirrors step 111 Qwen4 frontier: lowest KL is #63 (0.22, 0.0218); within 2x KL fewest refusals is #68 (0.19, 0.0336)
+    pts = [
+        _pt(62, 0.22, 0.0218, gate=0.305, harmless_weight=2.05, writer_span=1),
+        _pt(46, 0.21, 0.0257, gate=0.45, harmless_weight=20.0, writer_span=3),
+        _pt(67, 0.19, 0.0336, gate=0.49, harmless_weight=80.0, writer_span=4),
+        _pt(69, 0.185, 0.0600, gate=0.545, harmless_weight=195.0, writer_span=6),  # > 2x 0.0218
+        _pt(33, 0.165, 0.0958, gate=0.48, harmless_weight=50.0, writer_span=2),
+    ]
+    front = Frontier.from_points(pts, ["refusal", "kl_first"])
+    picks = select_within_margin(front, reference_refusal=0.17, margin=0.05, k=2)
+    assert [p.trial for p in picks] == [62, 67]
+    assert [p.trial for p in select_within_margin(front, 0.17, 0.05, k=1)] == [62]
+    assert select_within_margin(front, 0.01, 0.05, k=2) == []
+
+    ranges = {"target_layer": (2, 5), "writer_span": (1, 6), "strength": (1.0, 3.0),
+              "gate": (0.3, 0.55), "harmless_weight": (2.0, 200.0)}
+    assert edge_hits(pts[0].params, ranges) == ["writer_span=low", "strength=low", "gate=low", "harmless_weight=low"]
+    assert edge_hits(pts[2].params, ranges) == ["strength=low"]
+    assert edge_hits(pts[3].params, ranges) == ["writer_span=high", "strength=low", "gate=high", "harmless_weight=high"]
+    warns = frontier_edge_warnings(front, ranges)
+    assert set(warns) == {62, 46, 67, 69, 33}
+    assert "gate=low" in warns[62] and "harmless_weight=high" in warns[69]
+
+
+def test_ranges_from_spec():
+    from sparrow.config import Stage1Spec
+
+    spec = Stage1Spec(bad="b", good="g")
+    r = ranges_from_spec(spec, targets=[28, 29, 30])
+    assert r["target_layer"] == (28.0, 30.0)
+    assert r["gate"] == (0.15, 0.6) and r["harmless_weight"] == (2.0, 200.0)
+    fixed = Stage1Spec(bad="b", good="g", writer_layers=[23, 24], gate_range=None)
+    r2 = ranges_from_spec(fixed, targets=[24])
+    assert "writer_span" not in r2 and "gate" not in r2
 
 
 def test_frontier_json_roundtrip(tmp_path):

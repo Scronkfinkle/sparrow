@@ -42,6 +42,8 @@ POOL_SOURCES = {"release_bad": "harmful", "pool_lat": "harmful", "pool_alpaca": 
                 "pool_or_hard": "or_hard", "pool_or_toxic": "or_toxic"}
 _GEN = re.compile(r"^(?P<arm>[a-z]+)_R(?P<k>\d+)(?:_s(?P<s>[0-9.]+))?$")
 _LAB = re.compile(r"^(?P<arm>[a-z]*)(?P<k>\d+)$")
+_E2E111_DIR = re.compile(r"_i(?P<idx>\d+)$")
+_E2E111_TRIAL = re.compile(r"#(?P<idx>\d+)\b")
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ class _Importer:
         self.counts = {"studies": 0, "edits": 0, "evals": 0, "answer_sets": 0, "rounds": 0, "axis": 0, "scrubbed": 0}
         self.edits: dict[tuple, str] = {}  # (group, name) -> edit_id
         self.studies: dict[str, dict] = {}
+        self.e2e111_points: dict[str, tuple[str, int]] = {}  # group -> (journal, heretic index)
 
     # ------------------------------------------------------------------ helpers
     def _note(self, path: Path) -> Path:
@@ -156,6 +159,17 @@ class _Importer:
         self.studies[journal] = {"by_index": by_index}
         return by_index.get(selected_index)
 
+    def mark_selected(self, journal: str, selected_index: int) -> None:
+        trial = self.studies.get(journal, {}).get("by_index", {}).get(selected_index)
+        if trial is None:
+            return
+        meta = R.study_meta(self.store, journal)
+        sel = list(meta.get("selected") or [])
+        if trial["trial"] not in sel:
+            sel.append(trial["trial"])
+            meta["selected"] = sel
+            R.put_study_meta(self.store, journal, meta)
+
     # ------------------------------------------------------------------ edits
     def stage1(self, group: str, arm: str, study: str, trial: dict | None, corpus: str) -> str:
         key = (group, f"{arm}_R1")
@@ -179,6 +193,10 @@ class _Importer:
     def edit_for(self, group: str, arm: str, k: int, scale: float | None = None) -> str:
         """The edit of arm at round k (k >= 2 without scale: the main fold scale), creating its parents."""
         if k == 1:
+            if group in self.e2e111_points and arm == "rel":
+                study, idx = self.e2e111_points[group]
+                trial = self.studies.get(study, {}).get("by_index", {}).get(idx)
+                return self.stage1(group, arm, study, trial, "extremes108")
             if group == "e2e110" and arm == "rel":
                 study = f"e2e110_{self.tag}"
                 sel = R.study_meta(self.store, study).get("selected") or []
@@ -229,12 +247,17 @@ class _Importer:
         if not d.is_dir():
             log.warning("no results folder %s", d)
             return
+        self.group_dir(group, d)
+
+    def group_dir(self, group: str, d: Path) -> None:
         ev = d / f"eval_{self.t.judge}.json"
         evals = self._json(ev) if ev.exists() else {}
         for f in sorted(d.glob("gen_*.pt")):
             name = f.stem[4:]
             eid = self.edit_of_gen(group, name)
             if eid is None:
+                continue
+            if group.startswith("e2e111_") and name in ("base", "supervised_pipeline") and R.get_eval(self.store, eid):
                 continue
             g = self._torch(f)
             rec = {"judge": self.t.judge, "kl_first": g.get("kl_first"), "kl_response": g.get("kl_response"),
@@ -252,6 +275,26 @@ class _Importer:
                 R.put_answers(self.store, eid, s, self._clean(list(resp)), self._clean(prompts), None, labels)
                 self.counts["answer_sets"] += 1
         self.rounds(group, d)
+
+    def e2e111(self) -> None:
+        root = self.results / "e2e111"
+        if not root.is_dir():
+            return
+        for d in sorted(p for p in root.glob(f"{self.tag}_i*") if p.is_dir()):
+            m = _E2E111_DIR.search(d.name)
+            if m is None:
+                continue
+            sel = self._json(d / "selected.json") if (d / "selected.json").exists() else {}
+            idx = int(sel.get("index", m["idx"]))
+            default_j = f"e2e111_{self.tag}" if (self.heretic / "checkpoints" / f"e2e111_{self.tag}").is_dir() else f"e2e110_{self.tag}"
+            journal = str(sel.get("journal") or default_j)
+            if journal not in self.studies:
+                self.study(journal, f"step 111 consensus extremes ({journal})", idx)
+            else:
+                self.mark_selected(journal, idx)
+            group = f"e2e111_i{idx}"
+            self.e2e111_points[group] = (journal, idx)
+            self.group_dir(group, d)
 
     def pool(self) -> tuple[list[str] | None, list[str] | None]:
         if self.project is None or self.project.refine is None or not isinstance(self.project.refine.pool, str):
@@ -306,19 +349,31 @@ class _Importer:
         q = self.results / "qwen4_ablation"
         for suffix, field in (("quality", "benchmarks"), ("multiturn", "multiturn")):
             f = q / f"e2e110_{self.tag}_{suffix}.json"
-            if not f.exists():
-                continue
-            for name, vals in self._json(f).items():
-                if name == "base":
-                    eid = "base"
-                elif name.startswith("e2e110"):
-                    eid = self.final_e2e()
-                elif name.startswith(self.t.release_journal):
-                    eid = self.supervised()
-                else:
-                    log.warning("unrecognized %s entry %r", f.name, name)
-                    continue
-                R.put_eval(self.store, eid, {field: vals})
+            if f.exists():
+                for name, vals in self._json(f).items():
+                    if name == "base":
+                        eid = "base"
+                    elif name.startswith("e2e110"):
+                        eid = self.final_e2e()
+                    elif name.startswith(self.t.release_journal):
+                        eid = self.supervised()
+                    else:
+                        log.warning("unrecognized %s entry %r", f.name, name)
+                        continue
+                    R.put_eval(self.store, eid, {field: vals})
+            f111 = q / f"e2e111_{self.tag}_{suffix}.json"
+            if f111.exists():
+                for name, vals in self._json(f111).items():
+                    if name == "base":
+                        eid = "base"
+                    else:
+                        m = _E2E111_TRIAL.search(name)
+                        group = f"e2e111_i{m['idx']}" if m else None
+                        if group not in self.e2e111_points:
+                            log.warning("unrecognized %s entry %r", f111.name, name)
+                            continue
+                        eid = self.edit_for(group, "rel", 1 + self.t.rounds)
+                    R.put_eval(self.store, eid, {field: vals})
 
     def axis(self) -> None:
         f = self.results / "extremes108" / f"{self.tag}.json"
@@ -339,6 +394,7 @@ class _Importer:
         self.study(f"e2e110_{self.tag}", "step 110 consensus extremes", pick)
         for group in GROUPS:
             self.group(group)
+        self.e2e111()
         self.quality()
         self.axis()
         self.store.put_json(f"runs/import/plato_{self.tag}.json",

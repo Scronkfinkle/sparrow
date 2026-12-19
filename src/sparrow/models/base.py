@@ -425,7 +425,7 @@ class ModelAdapter:
         for key in dWs:
             self._lora(key)
         writers, rank, current = list(self._lora_writers), self._lora_rank, dict(self._edit)
-        orig = {k: self.writer(k).base_layer.weight.detach().clone() for k in writers}
+        orig = {k: self.writer(k).base_layer.weight.detach().cpu().clone() for k in writers}
         try:
             self.write(dWs)
             self._peft.merge_and_unload()
@@ -438,7 +438,8 @@ class ModelAdapter:
             if hasattr(self.model, "peft_config"):
                 del self.model.peft_config
             for k, W0 in orig.items():
-                self.writer(k).weight.copy_(W0)
+                w = self.writer(k).weight
+                w.copy_(W0.to(w.device))
             self.install_lora(writers, rank)
             self.write(current)
         from sparrow.models.export import resolve_local, restore_base_files, restore_dropped_tensors

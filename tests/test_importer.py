@@ -183,3 +183,41 @@ def test_import_with_project_prompts_and_scrub(tree, tmp_path, monkeypatch):
 def test_unknown_tag(tmp_path):
     with pytest.raises(ValueError):
         plato.import_plato(Store(tmp_path), "nope")
+
+
+def test_import_qwen4_e2e111(tree, tmp_path):
+    """Step-111 per-point folders (e2e111/qwen4_i63, qwen4_i68) and e2e111 benchmarks/multi-turn."""
+    research, heretic = tree
+    for idx in (63, 68):
+        src = RESEARCH / "results" / "e2e111" / f"qwen4_i{idx}"
+        if not (src / "selected.json").exists():
+            pytest.skip("step 111 qwen4 results not present")
+        dst = research / "results" / "e2e111" / f"qwen4_i{idx}"
+        dst.mkdir(parents=True, exist_ok=True)
+        for fn in ("selected.json", "rounds.json", "refine_rel2.json", "refine_rel3.json", "eval_qwen4.json"):
+            shutil.copyfile(src / fn, dst / fn)
+        for i, name in enumerate(GEN):
+            resp = {"dev": [f"p{idx} {i} {k}" for k in range(3)]}
+            torch.save({"responses": resp, "kl_first": 0.01 * i, "kl_response": 0.02 * i}, dst / f"gen_{name}.pt")
+        for x, refused in (("1", [False, True, False, True]), ("rel2", [False, True, False, False]),
+                           ("rel3", [False, False, False, False])):
+            torch.save([f"pool {idx} {x} {k}" for k in range(4)], dst / f"answers_r{x}.pt")
+            torch.save(refused, dst / f"labels_r{x}.pt")
+    for fn in ("e2e111_qwen4_quality.json", "e2e111_qwen4_multiturn.json"):
+        shutil.copyfile(RESEARCH / "results" / "qwen4_ablation" / fn, research / "results" / "qwen4_ablation" / fn)
+
+    store = Store(tmp_path / "proj111")
+    plato.import_plato(store, "qwen4", research, heretic)
+
+    ft = A.frontier_table(store, "e2e110_qwen4")
+    sel_indices = {p["index"] for p in ft["points"] if p["selected"]}
+    assert {34, 63, 68} <= sel_indices
+    assert isinstance(ft["edge_warnings"], dict)
+
+    labels = {n["label"]: n["edit_id"] for n in A.flatten_tree(A.edit_tree(store))}
+    for idx in (63, 68):
+        assert f"e2e111_i{idx} rel R1" in labels and f"e2e111_i{idx} rel R3" in labels
+        ev = R.get_eval(store, labels[f"e2e111_i{idx} rel R3"])
+        assert "benchmarks" in ev and "multiturn" in ev
+    assert R.get_eval(store, labels["e2e111_i63 rel R3"])["benchmarks"]["gsm8k"] == pytest.approx(0.89)
+    assert R.get_eval(store, labels["e2e111_i68 rel R3"])["multiturn"]["dev"] == 5

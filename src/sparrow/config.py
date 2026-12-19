@@ -118,18 +118,18 @@ class Stage1Spec(_Spec):
     think_tokens: int = 48
     primer_tokens: int = 160
     target_layer_range: tuple[int, int] | None = Field(default=None, description="Inclusive; None = [L/2, 3L/4].")
-    writer_span_range: tuple[int, int] = (1, 8)
-    strength_range: tuple[float, float] = (1.0, 3.0)
-    gate_range: tuple[float, float] | None = Field(default=(0.3, 0.55), description="None = no gate (tau 0).")
-    harmless_weight_range: tuple[float, float] | None = Field(default=(2.0, 60.0), description="Log scale; None = fixed.")
+    writer_span_range: tuple[int, int] = (1, 12)
+    strength_range: tuple[float, float] = (1.0, 3.5)
+    gate_range: tuple[float, float] | None = Field(default=(0.15, 0.6), description="None = no gate (tau 0).")
+    harmless_weight_range: tuple[float, float] | None = Field(default=(2.0, 200.0), description="Log scale; None = fixed.")
     harmless_weight: float = Field(default=1.0, description="Used when harmless_weight_range is None.")
     multiturn_weight_range: tuple[float, float] | None = Field(
         default=None, description="Log scale: extra row weight of harmless multi-turn rows (v4c); None = 1x.")
     benign_null: float = Field(
         default=0.0, description="v5: solve on writer inputs without the principal directions holding this share of "
         "the benign input energy (0 = off).")
-    n_trials: int = 50
-    n_startup_trials: int = 15
+    n_trials: int = 70
+    n_startup_trials: int = 25
     objectives: list[Objective] = ["refusal", "kl_first"]
     refusal_prompts: str = "judge_set"
     kl_prompts: str = "kl_first"

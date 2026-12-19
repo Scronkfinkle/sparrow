@@ -29,7 +29,7 @@ from sparrow.corpus import Corpora
 from sparrow.models.base import ModelAdapter, Prompt, WriterKey
 from sparrow.stage1.axis import Axis, axis
 from sparrow.stage1.capture import Capture, capture
-from sparrow.stage1.frontier import Frontier, FrontierPoint
+from sparrow.stage1.frontier import Frontier, FrontierPoint, frontier_edge_warnings, ranges_from_spec
 from sparrow.stage1.solve import Stage1Params, candidate_layers, fingerprint, solve
 from sparrow.store import Store, content_hash
 
@@ -279,6 +279,11 @@ def _search(project: Project, adapter: ModelAdapter, store: Store, scorers: Mapp
         study.optimize(objective, n_trials=remaining)
     points = trials(study)
     frontier = Frontier.from_points(points, s.objectives, study=key, recipe=session.recipe)
+    edges = frontier_edge_warnings(frontier, ranges_from_spec(s, session.targets))
+    if edges:
+        detail = ", ".join(f"trial {t}: {' '.join(h)}" for t, h in sorted(edges.items()))
+        log.warning("stage-1 frontier has %d point(s) on search range edges (%s); consider widening ranges",
+                    len(edges), detail)
     rel = run.relative_to(store.dir)
     store.put_json(rel / "trials.json", [p.__dict__ for p in points])
     frontier.save(store.path(rel / "frontier.json"))

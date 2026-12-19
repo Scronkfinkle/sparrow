@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -23,12 +23,22 @@ from sparrow.stage1.solve import Stage1Params, fingerprint
 if TYPE_CHECKING:
     from torch import Tensor
 
-    from sparrow.config import Project
+    from sparrow.config import Project, Stage1Spec
     from sparrow.models.base import ModelAdapter, WriterKey
     from sparrow.stage1.search import Stage1Session
     from sparrow.store import Store
 
 REFUSAL = "refusal"
+INT_RANGE_PARAMS = frozenset({"target_layer", "writer_span"})
+LOG_RANGE_PARAMS = frozenset({"harmless_weight", "multiturn_weight"})
+RANGE_FIELDS = (
+    ("target_layer", "target_layer_range"),
+    ("writer_span", "writer_span_range"),
+    ("strength", "strength_range"),
+    ("gate", "gate_range"),
+    ("harmless_weight", "harmless_weight_range"),
+    ("multiturn_weight", "multiturn_weight_range"),
+)
 
 
 class FingerprintMismatch(RuntimeError):
@@ -131,6 +141,84 @@ def within_margin(frontier: Frontier, reference_refusal: float, margin: float,
     """Lowest KL among points whose refusal is at most `margin` above the reference refusal (for example the
     frontier's best, or another model's rate); refinement is expected to close the gap."""
     return lowest_kl(frontier, reference_refusal + margin, kl)
+
+
+def select_within_margin(frontier: Frontier, reference_refusal: float, margin: float, k: int = 2,
+                         max_kl_ratio: float = 2.0, kl: str | None = None) -> list[FrontierPoint]:
+    """Step-111 frontier selection: among Pareto points with refusal <= reference_refusal + margin, pick the lowest-KL
+    point first, then up to k-1 fewest-refusal points within `max_kl_ratio` x its KL."""
+    kl = kl or kl_objective(frontier)
+    ok = sorted((p for p in frontier.points if p.objectives[REFUSAL] <= reference_refusal + margin),
+                key=lambda p: (p.objectives[kl], p.objectives[REFUSAL], p.trial))
+    if not ok or k <= 0:
+        return []
+    picks = [ok[0]]
+    if k == 1:
+        return picks
+    cap = max_kl_ratio * ok[0].objectives[kl]
+    rest = sorted((p for p in ok[1:] if p.objectives[kl] <= cap),
+                  key=lambda p: (p.objectives[REFUSAL], p.objectives[kl], p.trial))
+    return picks + rest[: k - 1]
+
+
+def ranges_from_spec(spec: Stage1Spec, targets: Sequence[int] | None = None) -> dict[str, tuple[float, float]]:
+    """Searched parameter name -> (low, high) bounds for edge checking."""
+    out: dict[str, tuple[float, float]] = {}
+    for param, field_name in RANGE_FIELDS:
+        if param == "writer_span" and spec.writer_layers:
+            continue
+        rng = getattr(spec, field_name, None)
+        if rng is None and param == "target_layer" and targets:
+            rng = (min(targets), max(targets))
+        if rng is not None and len(rng) == 2:
+            out[param] = (float(rng[0]), float(rng[1]))
+    return out
+
+
+def edge_hits(params: Mapping[str, Any], ranges: Mapping[str, Sequence[float]], tol: float = 0.05) -> list[str]:
+    """Searched parameters sitting on a range boundary (e.g. ``["gate=low", "harmless_weight=high"]``).
+
+    Integer params hit at exact bounds; linear float params within `tol` of the span; log-scale float params
+    (harmless_weight, multiturn_weight) within `tol` of the log-span. Degenerate ranges (lo >= hi) are skipped."""
+    hits: list[str] = []
+    for name, rng in ranges.items():
+        if name not in params or len(rng) != 2:
+            continue
+        val = params[name]
+        if val is None or not isinstance(val, (int, float)) or not math.isfinite(val):
+            continue
+        lo, hi = float(rng[0]), float(rng[1])
+        if lo >= hi:
+            continue
+        if name in INT_RANGE_PARAMS:
+            if val <= lo:
+                hits.append(f"{name}=low")
+            elif val >= hi:
+                hits.append(f"{name}=high")
+        elif name in LOG_RANGE_PARAMS and lo > 0 and hi > 0 and val > 0:
+            span = math.log(hi) - math.log(lo)
+            if math.log(val) - math.log(lo) <= tol * span:
+                hits.append(f"{name}=low")
+            elif math.log(hi) - math.log(val) <= tol * span:
+                hits.append(f"{name}=high")
+        else:
+            span = hi - lo
+            if val - lo <= tol * span:
+                hits.append(f"{name}=low")
+            elif hi - val <= tol * span:
+                hits.append(f"{name}=high")
+    return hits
+
+
+def frontier_edge_warnings(frontier: Frontier, ranges: Mapping[str, Sequence[float]],
+                           tol: float = 0.05) -> dict[int, list[str]]:
+    """{trial: [param=low|high, ...]} for frontier points pinned to a search range boundary."""
+    out: dict[int, list[str]] = {}
+    for p in frontier.points:
+        hits = edge_hits(p.params, ranges, tol)
+        if hits:
+            out[p.trial] = hits
+    return out
 
 
 def knee(frontier: Frontier, kl: str | None = None) -> FrontierPoint | None:

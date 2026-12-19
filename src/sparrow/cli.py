@@ -103,8 +103,12 @@ def resolve_edit(store: Store, ref: str) -> str:
 
 
 def frontier_table(pipe, title: str | None = None) -> Table:
+    from sparrow.stage1.frontier import frontier_edge_warnings, ranges_from_spec
+
     front = pipe.frontier()
     sel = set((pipe.selection() or {}).get("trials", []))
+    meta = pipe.store.get_json(f"runs/search/{front.study}/study.json", None) or {}
+    edges = frontier_edge_warnings(front, ranges_from_spec(pipe.project.stage1, meta.get("targets")))
     t = Table(title=title or f"Stage-1 frontier ({len(front)} points, study {front.study[:8]})")
     t.add_column("trial", justify="right")
     for o in front.objectives:
@@ -113,12 +117,17 @@ def frontier_table(pipe, title: str | None = None) -> Table:
         t.add_column(c, justify="right")
     t.add_column("edit")
     t.add_column("sel")
+    if edges:
+        t.add_column("edges")
     for p in front.points:
         q = p.params
-        t.add_row(str(p.trial), *[_fmt(p.objectives.get(o)) for o in front.objectives],
-                  _fmt(q.get("target_layer")), _fmt(q.get("writer_span")), _fmt(q.get("strength"), 3),
-                  _fmt(q.get("gate"), 3), _fmt(q.get("harmless_weight"), 3), p.edit_id[:10],
-                  "[bold green]*[/bold green]" if p.trial in sel else "")
+        row = [str(p.trial), *[_fmt(p.objectives.get(o)) for o in front.objectives],
+               _fmt(q.get("target_layer")), _fmt(q.get("writer_span")), _fmt(q.get("strength"), 3),
+               _fmt(q.get("gate"), 3), _fmt(q.get("harmless_weight"), 3), p.edit_id[:10],
+               "[bold green]*[/bold green]" if p.trial in sel else ""]
+        if edges:
+            row.append(f"[yellow]{', '.join(edges[p.trial])}[/yellow]" if p.trial in edges else "")
+        t.add_row(*row)
     return t
 
 
@@ -243,7 +252,7 @@ def search(project: ProjectOpt = Path("."),
 @app.command()
 def frontier(project: ProjectOpt = Path("."),
              select: Annotated[list[str] | None, typer.Option(
-                 "--select", "-s", help="Selection rule (repeatable): knee | all | margin:M | lowest_kl:X | "
+                 "--select", "-s", help="Selection rule (repeatable): knee | all | margin:M[:K] | lowest_kl:X | "
                  "spread:N.")] = None,
              points: Annotated[str | None, typer.Option(help="Also select these trial numbers, e.g. 3,5,7.")] = None,
              ) -> None:

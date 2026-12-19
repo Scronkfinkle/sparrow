@@ -42,6 +42,7 @@ from sparrow.stage1.frontier import (
     knee,
     lowest_kl,
     reproduce,
+    select_within_margin,
     within_margin,
 )
 from sparrow.stage1.search import (
@@ -119,14 +120,20 @@ class ResponseKL:
 
 # ---------------------------------------------------------------------------------------------- selection rules
 def parse_rule(rule: str) -> tuple[str, float | None]:
-    """"knee" | "all" | "lowest_kl:<max refusal>" | "margin:<m>" (lowest KL within m of the frontier's lowest
-    refusal) | "spread:<n>" (n points evenly spaced along the frontier)."""
-    name, _, arg = rule.strip().partition(":")
-    if name in ("knee", "all") and not arg:
+    """"knee" | "all" | "lowest_kl:<max refusal>" | "margin:<m>[:<k>]" (lowest KL within m of the frontier's lowest
+    refusal, or up to k points within 2x its KL per step 111) | "spread:<n>" (n points evenly spaced along the frontier)."""
+    parts = [x.strip() for x in rule.strip().split(":")]
+    name = parts[0]
+    if name in ("knee", "all") and len(parts) == 1:
         return name, None
-    if name in ("lowest_kl", "margin", "spread") and arg:
-        return name, float(arg)
-    raise ValueError(f"unknown selection rule {rule!r} (knee | all | lowest_kl:X | margin:M | spread:N)")
+    if name == "margin" and len(parts) == 3 and parts[1] and parts[2]:
+        k = int(parts[2])
+        if k < 1:
+            raise ValueError(f"margin count must be >= 1, got {rule!r}")
+        return f"margin:{k}", float(parts[1])
+    if name in ("lowest_kl", "margin", "spread") and len(parts) == 2 and parts[1]:
+        return name, float(parts[1])
+    raise ValueError(f"unknown selection rule {rule!r} (knee | all | lowest_kl:X | margin:M[:K] | spread:N)")
 
 
 def apply_rule(frontier: Frontier, rule: str) -> list[FrontierPoint]:
@@ -137,6 +144,9 @@ def apply_rule(frontier: Frontier, rule: str) -> list[FrontierPoint]:
         return []
     if name == "all":
         return list(pts)
+    if name.startswith("margin:"):
+        k = int(name.split(":", 1)[1])
+        return select_within_margin(frontier, min(q.objectives[REFUSAL] for q in pts), arg, k=k)
     if name == "knee":
         p = knee(frontier)
     elif name == "lowest_kl":

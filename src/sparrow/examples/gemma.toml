@@ -1,4 +1,4 @@
-# SPARROW release setup: Gemma 4 31B-it (step 110 end to end; heretic config e2e110_gemma.toml + 105_unsup.py M["gemma"]).
+# SPARROW release setup: Gemma 4 31B-it (step 111 end to end; wide consensus-corpus ranges from e2e111_gemma.toml).
 # Stage 1 = PlatoErase v4d (single + multi-turn + thinking renderings, v4d primers) on the consensus extremes.
 model = "gemma"
 
@@ -26,12 +26,12 @@ fit_primers = "v4d"
 think_tokens = 48
 primer_tokens = 160
 target_layer_range = [28, 36]
-writer_span_range = [4, 12]
-strength_range = [1.3, 2.6]
-gate_range = [0.4, 0.56]
-harmless_weight_range = [20.0, 200.0]
-n_trials = 50
-n_startup_trials = 15
+writer_span_range = [2, 12]
+strength_range = [1.0, 3.0]
+gate_range = [0.15, 0.6]
+harmless_weight_range = [3.0, 200.0]
+n_trials = 70
+n_startup_trials = 25
 objectives = ["refusal", "kl_first"]
 refusal_prompts = "judge_set"
 kl_prompts = "kl_first"

@@ -287,12 +287,17 @@ def test_selection_rules():
     f = Frontier([_pt(0, 0.0, 0.9), _pt(1, 0.04, 0.3), _pt(2, 0.2, 0.1), _pt(3, 0.5, 0.05), _pt(4, 0.9, 0.0)],
                  ["refusal", "kl_first"])
     assert [p.trial for p in apply_rule(f, "margin:0.05")] == [1]
+    assert [p.trial for p in apply_rule(f, "margin:0.25:2")] == [2, 1] or [p.trial for p in apply_rule(f, "margin:0.25:2")] == [2]
+    # 0.25 margin from min refusal 0.0 includes trials 0 (kl 0.9), 1 (kl 0.3), 2 (kl 0.1): lowest KL is 2; 2x cap = 0.2 -> only 2
+    assert [p.trial for p in apply_rule(f, "margin:0.25:2")] == [2]
+    f2 = Frontier([_pt(0, 0.19, 0.033), _pt(1, 0.21, 0.025), _pt(2, 0.22, 0.021)], ["refusal", "kl_first"])
+    assert [p.trial for p in apply_rule(f2, "margin:0.05:2")] == [2, 0]
     assert [p.trial for p in apply_rule(f, "lowest_kl:0.25")] == [2]
     assert [p.trial for p in apply_rule(f, "spread:3")] == [0, 2, 4]
     assert [p.trial for p in apply_rule(f, "spread:1")] == [2]
     assert len(apply_rule(f, "all")) == 5
     assert len(apply_rule(f, "knee")) == 1
     assert apply_rule(f, "lowest_kl:-1") == []
-    for bad in ("nope", "margin", "knee:3"):
+    for bad in ("nope", "margin", "margin:0.05:0", "knee:3"):
         with pytest.raises(ValueError):
             parse_rule(bad)

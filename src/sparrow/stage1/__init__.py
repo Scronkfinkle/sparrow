@@ -9,15 +9,20 @@ from sparrow.stage1.frontier import (
     Frontier,
     FrontierPoint,
     RecipeMismatch,
+    edge_hits,
+    frontier_edge_warnings,
     knee,
     lowest_kl,
     pareto,
+    ranges_from_spec,
     reproduce,
+    select_within_margin,
     within_margin,
 )
 from sparrow.stage1.search import KLScorer, RefusalScorer, Stage1Session, search
 from sparrow.stage1.solve import Stage1Params, fingerprint, solve
 
 __all__ = ["Axis", "Capture", "FingerprintMismatch", "Frontier", "FrontierPoint", "KLScorer", "RecipeMismatch",
-           "RefusalScorer", "Stage1Params", "Stage1Session", "axis", "capture", "fingerprint", "knee", "lowest_kl",
-           "pareto", "reproduce", "search", "solve", "within_margin"]
+           "RefusalScorer", "Stage1Params", "Stage1Session", "axis", "capture", "edge_hits", "fingerprint",
+           "frontier_edge_warnings", "knee", "lowest_kl", "pareto", "ranges_from_spec", "reproduce", "search",
+           "select_within_margin", "solve", "within_margin"]
