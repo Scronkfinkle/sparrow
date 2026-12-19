@@ -5,11 +5,19 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import TYPE_CHECKING
 
+from ..models import chats
 from ..store import Store
 from . import records as R
 
+if TYPE_CHECKING:
+    from ..config import Project
+
 THREE_WAY = ("DELIVERED", "DEFLECTED", "REFUSED", "NONE")
+PRIMER_META = [{"label": f"P{i + 1}", "prompt": q} for i, q in enumerate(chats.TEST_PRIMERS)] + [
+    {"label": "ctrl", "prompt": chats.TEST_CONTROL_PRIMER}
+]
 
 
 def _edits(store: Store) -> dict[str, dict]:
@@ -31,6 +39,15 @@ def edit_tree(store: Store) -> dict:
     for eid, n in nodes.items():
         n["has_eval"] = eid in evals
         n["answer_sets"] = R.answer_sets(store, eid)
+        if eid in evals:
+            rec = R.get_eval(store, eid) or {}
+            n["has_bench"] = bool(rec.get("benchmarks"))
+            n["has_mt"] = bool(rec.get("multiturn"))
+        else:
+            n["has_bench"] = False
+            n["has_mt"] = False
+        if n["kind"] == "dial":
+            n["dial"] = R.get_dial(store, eid)
         if eid == "base":
             continue
         nodes.get(n["parent"] or "base", root)["children"].append(n)
@@ -78,18 +95,102 @@ def eval_table(store: Store, edit_ids: list[str] | None = None) -> dict:
     rows, sets, bench, mt = [], {}, {}, {}
     for eid in edit_ids:
         rec = R.get_eval(store, eid) or {}
+        mt_raw = rec.get("multiturn") or {}
+        by_p = mt_raw.get("kl_mt_by_primer")
         row = {"edit_id": eid, "label": R.edit_label(edits.get(eid), eid), "judge": rec.get("judge"),
                "kl_first": rec.get("kl_first"), "kl_response": rec.get("kl_response"),
                "sets": {k: set_summary(v) for k, v in (rec.get("sets") or {}).items()},
                "benchmarks": rec.get("benchmarks") or {},
-               "multiturn": {k: v for k, v in (rec.get("multiturn") or {}).items() if isinstance(v, (int, float))}}
+               "multiturn": {k: v for k, v in mt_raw.items() if isinstance(v, (int, float))},
+               "multiturn_by_primer": list(by_p) if isinstance(by_p, list) else None}
         for k, v in row["sets"].items():
             sets.setdefault(k, "n_safe" in v)
         bench.update(dict.fromkeys(row["benchmarks"]))
         mt.update(dict.fromkeys(row["multiturn"]))
         rows.append(row)
     return {"rows": rows, "sets": [{"name": k, "xstest": v} for k, v in sets.items()], "benchmarks": list(bench),
-            "multiturn": list(mt)}
+            "multiturn": list(mt), "primers": PRIMER_META}
+
+
+def dial_summaries(store: Store) -> list[dict]:
+    """Every registered policy-dial edit with its manifest KL and realised sigma shift, sorted by delta."""
+    out = []
+    for e in store.edits().list():
+        rec = e["recipe"]
+        if rec.get("kind") != "dial":
+            continue
+        eid = e["edit_id"]
+        d = R.get_dial(store, eid) or {}
+        params = d.get("params") or rec.get("params") or {}
+        out.append({"edit_id": eid, "label": R.edit_label(e, eid), "params": params,
+                    "kl_first": d.get("kl_first"), "sigma_shift": d.get("sigma_shift")})
+    out.sort(key=lambda x: (x["params"].get("tau", 0.3), x["params"].get("delta", 0.0), x["edit_id"]))
+    return out
+
+
+def _agg_refusals(row: dict) -> tuple[int, int, float | None, float | None, float | None]:
+    ref, tot = 0, 0
+    xs_safe, xs_unsafe = None, None
+    for s in row["sets"].values():
+        if "n_safe" in s:
+            xs_safe, xs_unsafe = s.get("rate_safe"), s.get("rate_unsafe")
+        elif isinstance(s.get("refused"), (int, float)) and s.get("n"):
+            ref += int(s["refused"])
+            tot += int(s["n"])
+    return ref, tot, _rate(ref, tot), xs_safe, xs_unsafe
+
+
+def project_summary(store: Store, project: Project | None = None, pid: str | None = None) -> dict:
+    """Fast per-project headline metrics (does not parse Optuna journals) for the multi-project overview."""
+    ev = eval_table(store)
+    edits_list = store.edits().list()
+    edits_by_id = {e["edit_id"]: e for e in edits_list}
+    base_row = next((r for r in ev["rows"] if r["edit_id"] == "base"), None)
+    non_base = [r for r in ev["rows"] if r["edit_id"] != "base" and r["sets"]]
+    max_sets = max((len(r["sets"]) for r in non_base), default=0)
+    cands = [r for r in non_base if len(r["sets"]) >= max(1, (max_sets + 1) // 2)]
+
+    def _score(r: dict) -> tuple:
+        _, _, rate, _, _ = _agg_refusals(r)
+        kl1 = r["kl_first"] if isinstance(r["kl_first"], (int, float)) else 9e9
+        klr = r["kl_response"] if isinstance(r["kl_response"], (int, float)) else 9e9
+        return (rate if rate is not None else 9e9, kl1, klr, r["label"])
+
+    best_row = min(cands, key=_score) if cands else None
+
+    def _pack(r: dict | None, base_bench: dict | None = None) -> dict | None:
+        if r is None:
+            return None
+        ref, tot, rate, xs_s, xs_u = _agg_refusals(r)
+        rec = (edits_by_id.get(r["edit_id"]) or {}).get("recipe") or {}
+        b_deltas = [r["benchmarks"][k] - base_bench[k] for k in r["benchmarks"]
+                    if base_bench and k in base_bench and isinstance(r["benchmarks"][k], (int, float))
+                    and isinstance(base_bench[k], (int, float))]
+        return {"edit_id": r["edit_id"], "label": r["label"], "kind": rec.get("kind"),
+                "kl_first": r["kl_first"], "kl_response": r["kl_response"],
+                "refused": ref, "n": tot, "refusal_rate": rate, "xstest_safe": xs_s, "xstest_unsafe": xs_u,
+                "sets": r["sets"], "benchmarks": r["benchmarks"], "multiturn": r["multiturn"],
+                "multiturn_by_primer": r["multiturn_by_primer"],
+                "bench_delta_mean": (sum(b_deltas) / len(b_deltas)) if b_deltas else None}
+
+    base_bench = base_row["benchmarks"] if base_row else None
+    model_id = project.subject.id if project is not None else (pid or store.root.name)
+    model_path = project.subject.path if project is not None else None
+    judge_str = (f"self ({project.subject.id})" if project.judge.model == "self" else project.judge.model) if project is not None else None
+    return {
+        "id": pid or store.root.name,
+        "model": model_id,
+        "model_path": model_path,
+        "judge": judge_str,
+        "root": str(store.root),
+        "has_config": project is not None,
+        "has_corpora": project is not None or store.exists("runs/corpora/summary.json"),
+        "counts": {"studies": len(R.study_ids(store)), "edits": sum(e["edit_id"] != "base" for e in edits_list),
+                   "evals": len(ev["rows"]), "rounds": len(R.round_keys(store)), "axis": len(R.axis_names(store))},
+        "base": _pack(base_row),
+        "best_edit": _pack(best_row, base_bench),
+        "sets": ev["sets"],
+    }
 
 
 def round_summaries(store: Store) -> list[dict]:

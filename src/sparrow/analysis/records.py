@@ -202,6 +202,17 @@ def put_axis(store: Store, name: str, series: dict[str, list[float]], meta: dict
     store.put_json(f"runs/{AXIS}/{name}/axis.json", {"name": name, "series": series, "meta": meta or {}})
 
 
+def get_dial(store: Store, edit_id: str) -> dict | None:
+    """Pipeline dial manifest outputs (kl_first, sigma_shift, params) if present."""
+    rec = store.get_json(f"runs/pipeline/dial/{edit_id}.json", None)
+    if not isinstance(rec, dict):
+        return None
+    out = rec.get("outputs") or {}
+    params = (rec.get("inputs") or {}).get("params") or {}
+    return {"edit_id": edit_id, "params": params, "kl_first": out.get("kl_first"),
+            "sigma_shift": out.get("sigma_shift"), "label": out.get("label")}
+
+
 def edit_label(edit: dict[str, Any] | None, edit_id: str) -> str:
     """Display name: recipe label, else a short summary of the recipe + short id."""
     if edit_id == "base":

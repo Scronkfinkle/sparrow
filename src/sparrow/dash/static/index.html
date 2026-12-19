@@ -10,15 +10,27 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">SPARROW <span class="sub" id="root"></span></div>
-  <nav id="nav">
+  <div class="brand-wrap">
+    <a class="brand" id="brand" href="#studies">SPARROW</a>
+    <span id="proj-wrap" class="proj-wrap" hidden></span>
+    <span class="sub" id="root"></span>
+    <span class="badge tag" id="export-pill" hidden>static export</span>
+  </div>
+  <nav id="nav" aria-label="Dashboard views">
+    <a href="#projects" data-view="projects" id="nav-projects" hidden>Projects</a>
     <a href="#studies" data-view="studies">Studies</a>
     <a href="#edits" data-view="edits">Edits</a>
     <a href="#compare" data-view="compare">Compare</a>
     <a href="#axis" data-view="axis">Axis</a>
     <a href="#corpora" data-view="corpora">Corpora</a>
   </nav>
+  <div class="top-actions">
+    <span id="loading-dot" class="loading-dot" hidden title="Loading…"></span>
+    <button id="btn-refresh" class="icon-btn" title="Refresh data (r)" type="button">↻</button>
+    <button id="btn-theme" class="icon-btn" title="Switch color theme" type="button">Theme: Auto</button>
+  </div>
 </header>
+<div id="crumb" class="crumb" hidden></div>
 <main id="main"><p class="muted">Loading…</p></main>
 <div id="tip" class="tip" hidden></div>
 <script src="/static/app.js"></script>

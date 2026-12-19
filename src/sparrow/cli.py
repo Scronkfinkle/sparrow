@@ -377,20 +377,39 @@ def run(project: ProjectOpt = Path("."),
 
 @app.command()
 def dash(project: ProjectOpt = Path("."),
+         projects: Annotated[Path | None, typer.Option("--projects", help="Directory containing multiple project folders.")] = None,
+         siblings: Annotated[bool, typer.Option("--siblings/--no-siblings",
+                                                help="Auto-detect sibling projects next to --project (live server only).")] = True,
          port: Annotated[int, typer.Option(help="Port (0 = any free port).")] = 8765,
          host: Annotated[str, typer.Option(help="Bind address (localhost by default).")] = "127.0.0.1",
          export_: Annotated[Path | None, typer.Option("--export", help="Write one self-contained HTML file "
                                                       "instead of serving.")] = None,
          answers: Annotated[str, typer.Option(help="Answers in the export: none | eval | all.")] = "eval") -> None:
-    """The local dashboard (frontier, edits, evals, answer diffs, axis, corpora)."""
-    from sparrow.dash import export_html, serve
+    """The local dashboard (projects overview, frontier, edits, evals, answer diffs, axis, corpora)."""
+    from sparrow.dash import discover_projects, export_html, export_projects_html, serve, serve_projects
 
-    proj, store = open_project(project)
+    target = projects if projects is not None else project
+    try:
+        found, default, root = discover_projects(target, allow_siblings=(siblings and export_ is None and projects is None))
+    except (FileNotFoundError, ValueError, OSError) as e:
+        _fail(e)
     if export_ is not None:
-        out = export_html(store, export_, proj, answers)
+        try:
+            if len(found) == 1 and projects is None:
+                st, proj = next(iter(found.values()))
+                out = export_html(st, export_, proj, answers)
+            else:
+                out = export_projects_html(found, export_, default=default, root=root, answers=answers)
+        finally:
+            for st, _ in found.values():
+                st.close()
         console.print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB; contains model answers: private use only)")
         return
-    serve(store, proj, host, port)
+    if len(found) > 1 or projects is not None:
+        serve_projects(found, default=default, root=root, host=host, port=port)
+    else:
+        st, proj = next(iter(found.values()))
+        serve(st, proj, host, port)
 
 
 @app.command("import-plato")

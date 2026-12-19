@@ -60,7 +60,7 @@ def _load(path: Path, objective_names: list[str] | None) -> dict:
 
 def load_study(store: Store, study: str) -> dict:
     """{"study", "name", "directions", "objectives", "trials": [...], "meta"}; cached on the journal's size and mtime."""
-    path = R.journal_path(store, study)
+    path = R.journal_path(store, study).resolve()
     meta = R.study_meta(store, study)
     st = path.stat()
     key = (st.st_size, st.st_mtime_ns, tuple(meta.get("objectives") or ()))
@@ -163,6 +163,7 @@ def frontier_table(store: Store, study: str) -> dict:
     return {"study": study, "label": d["meta"].get("label", study), "objectives": d["objectives"],
             "directions": d["directions"], "metrics": sorted({k for p in points for k in p["metrics"]}),
             "params": sorted({k for p in points for k in p["params"]}), "points": points,
+            "ranges": {k: list(v) for k, v in ranges.items()},
             "edge_warnings": edge_warnings, "n_trials": len(d["trials"]),
             "meta": {k: v for k, v in d["meta"].items() if k != "settings"}}
 

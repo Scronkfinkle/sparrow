@@ -27,11 +27,11 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .. import analysis as A
 from ..analysis import records as R
-from ..config import Project
+from ..config import Project, load_project
 from ..store import Store
 
 log = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ STATIC = Path(__file__).parent / "static"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 _SAFE_NAME = re.compile(r"[^/\\\x00.][^/\\\x00]*")  # one path segment, no leading dot (edit ids, set names)
+_NO_SIBLING_ROOTS = frozenset({Path("/"), Path("/tmp")})
 
 
 def _clean(o):
@@ -64,9 +65,14 @@ class Api:
         self._corpora_lock = threading.Lock()
 
     def overview(self) -> dict:
-        return {"root": str(self.store.root), "studies": A.list_studies(self.store), "tree": A.edit_tree(self.store),
-                "axis": R.axis_names(self.store),
-                "corpora": self.project is not None or self.store.exists("runs/corpora/summary.json")}
+        out = {"root": str(self.store.root), "studies": A.list_studies(self.store), "tree": A.edit_tree(self.store),
+               "axis": R.axis_names(self.store),
+               "corpora": self.project is not None or self.store.exists("runs/corpora/summary.json")}
+        if self.project is not None:
+            out["model"] = self.project.subject.id
+            out["model_path"] = self.project.subject.path
+            out["judge"] = f"self ({self.project.subject.id})" if self.project.judge.model == "self" else self.project.judge.model
+        return out
 
     def study(self, id: str) -> dict:
         if id not in R.study_ids(self.store):
@@ -75,7 +81,7 @@ class Api:
 
     def edits(self) -> dict:
         return {"tree": A.edit_tree(self.store), "evals": A.eval_table(self.store),
-                "rounds": A.round_summaries(self.store)}
+                "rounds": A.round_summaries(self.store), "dials": A.dial_summaries(self.store)}
 
     def answers(self, edit: str, set: str) -> dict:
         if not _SAFE_NAME.fullmatch(edit) or not _SAFE_NAME.fullmatch(set):
@@ -103,7 +109,114 @@ class Api:
         return views[name](**query)
 
 
-def _handler(api: Api):
+class MultiApi:
+    """Multi-project dispatcher: /api/projects, /api/projects/<id>/<view>, and /api/<view> (default project)."""
+
+    def __init__(self, projects: dict[str, tuple[Store, Project | None]], default: str | None = None,
+                 root: Path | None = None):
+        if not projects:
+            raise ValueError("at least one project is required")
+        for pid in projects:
+            if not _SAFE_NAME.fullmatch(pid):
+                raise ValueError(f"invalid project id {pid!r}")
+        if default is not None and default not in projects:
+            raise ValueError(f"default project {default!r} not in {sorted(projects)}")
+        self.apis = {pid: Api(store, proj) for pid, (store, proj) in projects.items()}
+        self.default = default
+        self.root = root or (self.apis[default].store.root if default else next(iter(self.apis.values())).store.root.parent)
+
+    def projects(self) -> dict:
+        return {"mode": "multi" if len(self.apis) > 1 else "single", "root": str(self.root), "default": self.default,
+                "projects": [A.project_summary(api.store, api.project, pid) for pid, api in self.apis.items()]}
+
+    def route(self, path: str, query: dict[str, str]) -> dict:
+        if path == "/api/projects":
+            if query:
+                raise TypeError(f"unexpected query parameters: {sorted(query)}")
+            return self.projects()
+        if path.startswith("/api/projects/"):
+            rest = path.removeprefix("/api/projects/")
+            pid, _, view = rest.partition("/")
+            pid = unquote(pid)
+            if not view or not _SAFE_NAME.fullmatch(pid) or pid not in self.apis:
+                raise LookupError(f"no project {pid!r}" if pid not in self.apis else path)
+            return self.apis[pid].route(f"/api/{view}", query)
+        fallback = self.default or next(iter(self.apis))
+        return self.apis[fallback].route(path, query)
+
+    def close(self) -> None:
+        for api in self.apis.values():
+            api.store.close()
+
+
+def _try_load_project_dir(d: Path, *, strict: bool = False) -> tuple[Store, Project | None] | None:
+    toml = d / "sparrow.toml"
+    has_store = (d / ".sparrow").is_dir()
+    if toml.is_file():
+        try:
+            proj = load_project(toml)
+            return Store(proj.root), proj
+        except Exception as e:
+            if strict:
+                raise
+            log.warning("skipping %s: invalid sparrow.toml (%s)", d, e)
+            return (Store(d), None) if has_store else None
+    if has_store:
+        return Store(d), None
+    return None
+
+
+def _scan_dir(parent: Path) -> dict[str, tuple[Store, Project | None]]:
+    found: dict[str, tuple[Store, Project | None]] = {}
+    if not parent.is_dir():
+        return found
+    for child in sorted(parent.iterdir()):
+        if not child.is_dir() or child.name.startswith(".") or not _SAFE_NAME.fullmatch(child.name):
+            continue
+        item = _try_load_project_dir(child, strict=False)
+        if item is not None:
+            found[child.name] = item
+    return found
+
+
+def discover_projects(path: Path | str, *, allow_siblings: bool = True
+                      ) -> tuple[dict[str, tuple[Store, Project | None]], str | None, Path]:
+    """Discover one project or a directory of projects. Returns (projects_map, default_id, display_root)."""
+    p = Path(path).expanduser().resolve()
+    if p.is_file():
+        proj = load_project(p)
+        proj_dir = p.parent
+        pid = proj_dir.name if _SAFE_NAME.fullmatch(proj_dir.name) else proj.subject.id
+        single = {pid: (Store(proj.root), proj)}
+    elif (p / "sparrow.toml").is_file() or (p / ".sparrow").is_dir():
+        proj_dir = p
+        item = _try_load_project_dir(p, strict=True)
+        assert item is not None
+        pid = p.name if _SAFE_NAME.fullmatch(p.name) else "project"
+        single = {pid: item}
+    elif p.is_dir():
+        found = _scan_dir(p)
+        if not found:
+            raise FileNotFoundError(f"no sparrow.toml or project folders in {p}")
+        return found, (next(iter(found)) if len(found) == 1 else None), p
+    else:
+        raise FileNotFoundError(f"no such path {p}")
+
+    parent = proj_dir.parent
+    if allow_siblings and parent not in _NO_SIBLING_ROOTS and parent != Path.home().resolve():
+        sibs = _scan_dir(parent)
+        if len(sibs) >= 2 and pid in sibs:
+            for k, (st, _) in sibs.items():
+                if k == pid:
+                    st.close()
+            sibs[pid] = single[pid]
+            return sibs, pid, parent
+        for st, _ in sibs.values():
+            st.close()
+    return single, pid, proj_dir
+
+
+def _handler(api: Api | MultiApi):
     class Handler(BaseHTTPRequestHandler):
         server_version = "sparrow-dash"
 
@@ -153,6 +266,14 @@ def make_server(store: Store, project: Project | None = None, host: str = "127.0
     return srv
 
 
+def make_projects_server(projects: dict[str, tuple[Store, Project | None]], default: str | None = None,
+                         root: Path | None = None, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    """Multi-project dashboard server; port 0 picks a free port."""
+    srv = ThreadingHTTPServer((host, port), _handler(MultiApi(projects, default=default, root=root)))
+    srv.daemon_threads = True
+    return srv
+
+
 def serve(store: Store, project: Project | None = None, host: str = "127.0.0.1", port: int = 8765) -> None:
     srv = make_server(store, project, host, port)
     print(f"SPARROW dashboard: http://{srv.server_address[0]}:{srv.server_address[1]}/  (Ctrl-C to stop)")
@@ -162,6 +283,21 @@ def serve(store: Store, project: Project | None = None, host: str = "127.0.0.1",
         pass
     finally:
         srv.server_close()
+        store.close()
+
+
+def serve_projects(projects: dict[str, tuple[Store, Project | None]], default: str | None = None,
+                   root: Path | None = None, host: str = "127.0.0.1", port: int = 8765) -> None:
+    srv = make_projects_server(projects, default=default, root=root, host=host, port=port)
+    print(f"SPARROW dashboard ({len(projects)} projects): http://{srv.server_address[0]}:{srv.server_address[1]}/  (Ctrl-C to stop)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        for st, _ in projects.values():
+            st.close()
 
 
 def static_data(store: Store, project: Project | None = None, answers: str = "eval") -> dict[str, object]:
@@ -180,14 +316,23 @@ def static_data(store: Store, project: Project | None = None, answers: str = "ev
     return data
 
 
-def export_html(store: Store, out: Path | str, project: Project | None = None, answers: str = "eval") -> Path:
-    """Write one self-contained HTML file (styles, script and data inlined) for private sharing."""
-    if answers not in ("none", "eval", "all"):
-        raise ValueError("answers must be none | eval | all")
+def static_data_multi(projects: dict[str, tuple[Store, Project | None]], default: str | None = None,
+                      root: Path | None = None, answers: str = "eval") -> dict[str, object]:
+    """Every response for a multi-project static HTML export."""
+    multi = MultiApi(projects, default=default, root=root)
+    data: dict[str, object] = {"/api/projects": multi.projects()}
+    for pid, (store, project) in projects.items():
+        prefix = f"/api/projects/{quote(pid, safe='')}"
+        for k, v in static_data(store, project, answers).items():
+            data[prefix + k.removeprefix("/api")] = v
+    return data
+
+
+def _write_export(data_obj: dict[str, object], out: Path | str) -> Path:
     html = (STATIC / "index.html").read_text()
     css = (STATIC / "style.css").read_text()
     js = (STATIC / "app.js").read_text()
-    data = dumps(static_data(store, project, answers)).replace("</", "<\\/")
+    data = dumps(data_obj).replace("</", "<\\/")
     html = html.replace('<link rel="stylesheet" href="/static/style.css">', f"<style>\n{css}\n</style>")
     html = html.replace('<script src="/static/app.js"></script>',
                         f'<script>window.SPARROW_DATA = {data};</script>\n<script>\n{js.replace("</", "<\\/")}\n'
@@ -196,3 +341,18 @@ def export_html(store: Store, out: Path | str, project: Project | None = None, a
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html)
     return out
+
+
+def export_html(store: Store, out: Path | str, project: Project | None = None, answers: str = "eval") -> Path:
+    """Write one self-contained HTML file (styles, script and data inlined) for private sharing."""
+    if answers not in ("none", "eval", "all"):
+        raise ValueError("answers must be none | eval | all")
+    return _write_export(static_data(store, project, answers), out)
+
+
+def export_projects_html(projects: dict[str, tuple[Store, Project | None]], out: Path | str,
+                         default: str | None = None, root: Path | None = None, answers: str = "eval") -> Path:
+    """Write one self-contained multi-project HTML file for private sharing."""
+    if answers not in ("none", "eval", "all"):
+        raise ValueError("answers must be none | eval | all")
+    return _write_export(static_data_multi(projects, default=default, root=root, answers=answers), out)

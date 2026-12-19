@@ -12,7 +12,14 @@ import pytest
 from test_analysis import build_store
 
 from sparrow.analysis import records as R
-from sparrow.dash.server import export_html, make_server, static_data
+from sparrow.dash.server import (
+    discover_projects,
+    export_html,
+    export_projects_html,
+    make_projects_server,
+    make_server,
+    static_data,
+)
 
 pytestmark = pytest.mark.filterwarnings("ignore::optuna.exceptions.ExperimentalWarning")
 
@@ -100,3 +107,62 @@ def test_static_export(tmp_path):
     assert "/api/answers?edit=base&set=pool" in static_data(store, answers="all")
     with pytest.raises(ValueError):
         export_html(store, tmp_path / "x.html", answers="some")
+
+
+def test_multi_project_server_discovery_and_export(tmp_path):
+    ws = tmp_path / "projects"
+    s_a, _ = build_store(ws / "alpha")
+    s_b, _ = build_store(ws / "beta")
+    # add multiturn_by_primer to alpha to verify it survives eval_table -> /api/projects/alpha/edits
+    R.put_eval(s_a, "e_r2", {"multiturn": {"dev": 5, "kl_mt": 0.12, "kl_mt_p95": 0.30,
+                                           "kl_mt_by_primer": [0.05, 0.06, 0.38, 0.11, 0.04]}})
+
+    found, default, root = discover_projects(ws)
+    assert sorted(found) == ["alpha", "beta"] and default is None and root == ws.resolve()
+    for st, _ in found.values():
+        st.close()
+
+    # single project with siblings enabled discovers peer projects and keeps default=alpha
+    found_sib, def_sib, root_sib = discover_projects(ws / "alpha", allow_siblings=True)
+    assert sorted(found_sib) == ["alpha", "beta"] and def_sib == "alpha" and root_sib == ws.resolve()
+    for st, _ in found_sib.values():
+        st.close()
+
+    # allow_siblings=False (used for single-project --export) loads only alpha
+    found_one, def_one, _ = discover_projects(ws / "alpha", allow_siblings=False)
+    assert list(found_one) == ["alpha"] and def_one == "alpha"
+    for st, _ in found_one.values():
+        st.close()
+
+    srv = make_projects_server({"alpha": (s_a, None), "beta": (s_b, None)}, default=None, root=ws, port=0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        projs = get_json(base_url + "/api/projects")
+        assert projs["mode"] == "multi" and [p["id"] for p in projs["projects"]] == ["alpha", "beta"]
+        assert projs["projects"][0]["best_edit"]["edit_id"] == "e_r2"
+
+        ed = get_json(base_url + "/api/projects/alpha/edits")
+        row_r2 = next(r for r in ed["evals"]["rows"] if r["edit_id"] == "e_r2")
+        assert row_r2["multiturn_by_primer"] == [0.05, 0.06, 0.38, 0.11, 0.04]
+        assert len(ed["evals"]["primers"]) == 5
+
+        st = get_json(base_url + "/api/projects/alpha/study?id=s1")
+        assert "ranges" in st["frontier"] and "edge_warnings" in st["frontier"]
+
+        # unprefixed routes still work (fallback to first project) and bad project ids return 404
+        assert get_json(base_url + "/api/overview")["studies"][0]["study"] == "s1"
+        assert status_of(base_url + "/api/projects/nope/overview") == 404
+        assert status_of(base_url + "/api/projects/../overview") == 404
+        assert status_of(base_url + "/api/projects?bogus=1") == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    out = export_projects_html({"alpha": (s_a, None), "beta": (s_b, None)}, tmp_path / "all.html", answers="none")
+    html = out.read_text()
+    data = json.loads(re.search(r"window\.SPARROW_DATA = (.*?);</script>", html, re.DOTALL).group(1))
+    assert "/api/projects" in data and "/api/projects/alpha/overview" in data and "/api/projects/beta/edits" in data
+    s_a.close()
+    s_b.close()

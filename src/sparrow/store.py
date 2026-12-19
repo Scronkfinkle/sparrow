@@ -216,7 +216,7 @@ class Store:
         self.dir = self.root / ".sparrow"
         self.dir.mkdir(parents=True, exist_ok=True)
         self._con: sqlite3.Connection | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._caches: dict[str, Any] = {}
 
     def _resolve(self, rel: str | Path) -> Path:
@@ -282,14 +282,16 @@ class Store:
 
     # ------------------------------------------------------------------ caches
     def _db(self) -> sqlite3.Connection:
-        if self._con is None:
-            self._con = _connect(self.dir / DB_NAME)
-        return self._con
+        with self._lock:
+            if self._con is None:
+                self._con = _connect(self.dir / DB_NAME)
+            return self._con
 
     def _cache(self, cls):
-        if cls.__name__ not in self._caches:
-            self._caches[cls.__name__] = cls(self._db(), self._lock)
-        return self._caches[cls.__name__]
+        with self._lock:
+            if cls.__name__ not in self._caches:
+                self._caches[cls.__name__] = cls(self._db(), self._lock)
+            return self._caches[cls.__name__]
 
     def generations(self) -> GenCache:
         return self._cache(GenCache)
@@ -301,9 +303,10 @@ class Store:
         return self._cache(EditRegistry)
 
     def close(self) -> None:
-        if self._con is not None:
-            self._con.close()
-            self._con, self._caches = None, {}
+        with self._lock:
+            if self._con is not None:
+                self._con.close()
+                self._con, self._caches = None, {}
 
 
 def _json_default(o: Any) -> Any:

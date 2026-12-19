@@ -2,6 +2,17 @@
 # Copyright 2026 the SPARROW authors
 """Local dashboard (stdlib HTTP server + static single-page app)."""
 
-from .server import export_html, make_server, serve
+from .server import (
+    discover_projects,
+    export_html,
+    export_projects_html,
+    make_projects_server,
+    make_server,
+    serve,
+    serve_projects,
+)
 
-__all__ = ["export_html", "make_server", "serve"]
+__all__ = [
+    "discover_projects", "export_html", "export_projects_html", "make_projects_server", "make_server", "serve",
+    "serve_projects",
+]
