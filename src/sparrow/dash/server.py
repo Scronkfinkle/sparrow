@@ -24,6 +24,7 @@ import logging
 import math
 import re
 import threading
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -67,7 +68,8 @@ class Api:
     def overview(self) -> dict:
         out = {"root": str(self.store.root), "studies": A.list_studies(self.store), "tree": A.edit_tree(self.store),
                "axis": R.axis_names(self.store),
-               "corpora": self.project is not None or self.store.exists("runs/corpora/summary.json")}
+               "corpora": self.project is not None or self.store.exists("runs/corpora/summary.json"),
+               "server_time": datetime.now(UTC).isoformat()}
         if self.project is not None:
             out["model"] = self.project.subject.id
             out["model_path"] = self.project.subject.path
@@ -127,6 +129,7 @@ class MultiApi:
 
     def projects(self) -> dict:
         return {"mode": "multi" if len(self.apis) > 1 else "single", "root": str(self.root), "default": self.default,
+                "server_time": datetime.now(UTC).isoformat(),
                 "projects": [A.project_summary(api.store, api.project, pid) for pid, api in self.apis.items()]}
 
     def route(self, path: str, query: dict[str, str]) -> dict:

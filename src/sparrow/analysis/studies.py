@@ -49,11 +49,17 @@ def _load(path: Path, objective_names: list[str] | None) -> dict:
             metrics.setdefault(name, _finite((s.get("score") or {}).get("value")))
         for k, v in {**(t.user_attrs.get("objectives") or {}), **(t.user_attrs.get("metrics") or {})}.items():
             metrics.setdefault(k, _finite(v))
+        dur = (
+            round((t.datetime_complete - t.datetime_start).total_seconds(), 2)
+            if (t.datetime_start and t.datetime_complete) else None
+        )
         trials.append({
             "trial": t.number, "index": t.user_attrs.get("index"), "edit_id": t.user_attrs.get("edit_id"),
             "state": t.state.name, "values": values,
             "params": dict(t.params), "metrics": metrics,
+            "started": t.datetime_start.isoformat() if t.datetime_start else None,
             "completed": t.datetime_complete.isoformat() if t.datetime_complete else None,
+            "duration_s": dur,
         })
     return {"name": study.study_name, "directions": directions, "objectives": list(names), "trials": trials}
 
@@ -73,13 +79,20 @@ def load_study(store: Store, study: str) -> dict:
     return {"study": study, **hit[1], "meta": meta}
 
 
+def _last_updated(trials: list[dict]) -> str | None:
+    stamps = [t.get("completed") or t.get("started") for t in trials if t.get("completed") or t.get("started")]
+    return max(stamps) if stamps else None
+
+
 def list_studies(store: Store) -> list[dict]:
     out = []
     for s in R.study_ids(store):
         d = load_study(store, s)
         out.append({"study": s, "label": d["meta"].get("label", s), "model": d["meta"].get("model"),
                     "objectives": d["objectives"], "directions": d["directions"], "n_trials": len(d["trials"]),
-                    "n_complete": sum(t["state"] == "COMPLETE" for t in d["trials"])})
+                    "n_complete": sum(t["state"] == "COMPLETE" for t in d["trials"]),
+                    "n_running": sum(t["state"] == "RUNNING" for t in d["trials"]),
+                    "last_updated": _last_updated(d["trials"])})
     return out
 
 
@@ -160,11 +173,21 @@ def frontier_table(store: Store, study: str) -> dict:
                        "refined": any(reg.children(e) for e in eids), "edges": edge_hits(t["params"], ranges)})
     points.sort(key=lambda p: (p["rank"], p["values"]))
     edge_warnings = {p["trial"]: p["edges"] for p in points if p["rank"] == 1 and p["edges"]}
+    running = [
+        {"trial": t["trial"], "params": t["params"], "started": t.get("started")}
+        for t in d["trials"] if t["state"] == "RUNNING"
+    ]
+    durs = [t["duration_s"] for t in done if isinstance(t.get("duration_s"), (int, float))]
+    # Drop trial 0 from steady-state avg when >=3 trials have completed (trial 0 often caches KL refs).
+    steady = durs[1:] if len(durs) >= 3 else durs
+    avg_dur = round(sum(steady) / len(steady), 1) if steady else None
     return {"study": study, "label": d["meta"].get("label", study), "objectives": d["objectives"],
             "directions": d["directions"], "metrics": sorted({k for p in points for k in p["metrics"]}),
             "params": sorted({k for p in points for k in p["params"]}), "points": points,
             "ranges": {k: list(v) for k, v in ranges.items()},
             "edge_warnings": edge_warnings, "n_trials": len(d["trials"]),
+            "n_running": len(running), "running": running,
+            "last_updated": _last_updated(d["trials"]), "avg_duration_s": avg_dur,
             "meta": {k: v for k, v in d["meta"].items() if k != "settings"}}
 
 
@@ -179,5 +202,6 @@ def trial_history(store: Store, study: str) -> dict:
                 if v is not None and (best[i] is None or (v < best[i] if dr == "minimize" else v > best[i])):
                     best[i] = v
         rows.append({"trial": t["trial"], "state": t["state"], "values": t["values"], "best": list(best),
-                     "params": t["params"], "completed": t["completed"]})
+                     "params": t["params"], "started": t.get("started"), "completed": t.get("completed"),
+                     "duration_s": t.get("duration_s")})
     return {"study": study, "objectives": d["objectives"], "directions": d["directions"], "trials": rows}

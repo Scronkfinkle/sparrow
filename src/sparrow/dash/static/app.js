@@ -38,14 +38,141 @@ function applyTheme(t) {
   });
 })();
 
+const LIVE_OPTIONS = [0, 5, 15, 30, 60];
+let liveSec = 15;
+let liveTimer = null;
+let lastRenderedSig = "";
+let pollInFlight = false;
+
+function fmtClock(d) {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (isNaN(dt.getTime())) return "–";
+  return dt.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function fmtTime(iso) {
+  if (!iso) return "–";
+  const dt = new Date(iso);
+  if (isNaN(dt.getTime())) return String(iso);
+  const now = new Date();
+  const sameDay = dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && dt.getDate() === now.getDate();
+  if (sameDay) return fmtClock(dt);
+  const mon = dt.toLocaleString([], { month: "short" });
+  const hhmm = dt.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit" });
+  return `${mon} ${dt.getDate()} ${hhmm}`;
+}
+
+function fmtFullTime(iso) {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  return isNaN(dt.getTime()) ? String(iso) : dt.toLocaleString([], { hour12: false });
+}
+
+function fmtDur(sec) {
+  if (sec === null || sec === undefined || !isFinite(sec) || sec < 0) return "–";
+  const s = Math.round(sec);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  if (m < 60) return r ? `${m}m ${r}s` : `${m}m`;
+  const h = Math.floor(m / 60), mr = m % 60;
+  return `${h}h ${mr}m`;
+}
+
+function setLiveStamp(d) {
+  const st = document.getElementById("live-stamp");
+  if (st) st.textContent = `Updated ${fmtClock(d || new Date())}`;
+}
+
+function applyLive(sec) {
+  liveSec = LIVE_OPTIONS.includes(Number(sec)) ? Number(sec) : 15;
+  const sel = document.getElementById("live-select");
+  if (sel) sel.value = String(liveSec);
+  const dot = document.getElementById("live-dot");
+  if (dot) dot.hidden = liveSec <= 0;
+  try { localStorage.setItem("sparrow_live_sec", String(liveSec)); } catch (_) { /* ignore */ }
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+  if (!STATIC && liveSec > 0) {
+    liveTimer = setInterval(() => {
+      if (!document.hidden) pollLive();
+    }, liveSec * 1000);
+  }
+}
+
+async function pollLive() {
+  if (STATIC || pollInFlight) return;
+  const active = document.activeElement;
+  if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+  pollInFlight = true;
+  try {
+    const parsed = parseHash();
+    const view = parsed.view || (isMulti() ? "projects" : "studies");
+    const keys = [];
+    if (view === "projects") {
+      keys.push(["/api/projects", null]);
+    } else {
+      const pfx = projectApiPrefix(state.project);
+      keys.push([`${pfx}/overview`, null]);
+      if (view === "studies" && state.study) keys.push([`${pfx}/study`, { id: state.study }]);
+      else if (view === "edits") keys.push([`${pfx}/edits`, null]);
+      else if (view === "axis") keys.push([`${pfx}/axis`, null]);
+    }
+    const fresh = new Map();
+    const sigParts = [];
+    for (const [path, params] of keys) {
+      const q = new URLSearchParams(params || {}).toString();
+      const r = await fetch(q ? `${path}?${q}` : path);
+      if (!r.ok) continue;
+      const data = await r.json();
+      fresh.set(apiKey(path, params), data);
+      const copy = { ...data };
+      delete copy.server_time;
+      sigParts.push(JSON.stringify(copy));
+    }
+    setLiveStamp(new Date());
+    const sig = `${location.hash}|${sigParts.join("|")}`;
+    if (sig !== lastRenderedSig) {
+      lastRenderedSig = sig;
+      cache.clear();
+      for (const [k, v] of fresh) cache.set(k, v);
+      if (fresh.has("/api/projects")) workspace = fresh.get("/api/projects");
+      const y = window.scrollY;
+      await render({ silent: true });
+      window.scrollTo(0, y);
+    }
+  } catch (_) {
+    /* ignore transient poll failures */
+  } finally {
+    pollInFlight = false;
+  }
+}
+
 if (STATIC) {
   const exp = document.getElementById("export-pill");
   if (exp) exp.hidden = false;
   const ref = document.getElementById("btn-refresh");
   if (ref) ref.hidden = true;
 } else {
+  const wrap = document.getElementById("live-wrap");
+  if (wrap) wrap.hidden = false;
+  let savedLive = 15;
+  try {
+    const v = localStorage.getItem("sparrow_live_sec");
+    if (v !== null) savedLive = Number(v);
+  } catch (_) { /* ignore */ }
+  applyLive(savedLive);
+  const sel = document.getElementById("live-select");
+  if (sel) sel.addEventListener("change", (e) => applyLive(Number(e.target.value)));
   const ref = document.getElementById("btn-refresh");
-  if (ref) ref.addEventListener("click", () => { cache.clear(); workspace = null; render(); });
+  if (ref) ref.addEventListener("click", () => { cache.clear(); workspace = null; lastRenderedSig = ""; render(); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && liveSec > 0) pollLive();
+  });
+  setInterval(() => {
+    for (const node of document.querySelectorAll("[data-since]")) {
+      const ms = Date.now() - Date.parse(node.dataset.since);
+      if (isFinite(ms) && ms >= 0) node.textContent = `${fmtDur(ms / 1000)} elapsed`;
+    }
+  }, 1000);
 }
 
 // ------------------------------------------------------------------ data & routing
@@ -558,10 +685,13 @@ function setCrumb(parts) {
 }
 
 // ------------------------------------------------------------------ main render loop
-async function render() {
+async function render(opts) {
+  const silent = !!(opts && opts.silent);
   const seq = ++renderSeq;
-  hideTip();
-  $loading.hidden = false;
+  if (!silent) {
+    hideTip();
+    $loading.hidden = false;
+  }
   try {
     await ensureWorkspace();
     if (seq !== renderSeq) return;
@@ -614,7 +744,10 @@ async function render() {
       el("p", { class: "err" }, String(e.message || e)),
       isMulti() ? el("p", {}, el("a", { href: "#projects" }, "← Back to Projects overview")) : null));
   } finally {
-    if (seq === renderSeq) $loading.hidden = true;
+    if (seq === renderSeq) {
+      $loading.hidden = true;
+      if (!STATIC) setLiveStamp(new Date());
+    }
   }
 }
 
@@ -750,13 +883,38 @@ async function viewStudies(ov, params) {
   const rootBox = el("div");
   const opts = metrics.map((m) => ({ value: m, label: m }));
   const controls = el("div", { class: "controls" },
-    el("label", {}, "Study", select(ov.studies.map((s) => ({ value: s.study, label: `${s.label} (${s.n_complete}/${s.n_trials})` })), state.study,
+    el("label", {}, "Study", select(ov.studies.map((s) => ({
+      value: s.study,
+      label: `${s.label} (${s.n_complete}/${s.n_trials}${s.n_running ? ` · ${s.n_running} running` : ""})`,
+    })), state.study,
       (v) => { state.study = v; state.pinned = null; location.hash = viewHash("studies", { id: v }); })),
     el("label", {}, "x", select(opts, state.x, (v) => { state.x = v; location.hash = studyHash(); })),
     el("label", {}, "y", select(opts, state.y, (v) => { state.y = v; location.hash = studyHash(); })),
     el("label", {}, el("input", { type: "checkbox", checked: state.xLog, onchange: (e) => { state.xLog = e.target.checked; location.hash = studyHash(); } }), "log x"),
     el("label", {}, el("input", { type: "checkbox", checked: state.yLog, onchange: (e) => { state.yLog = e.target.checked; location.hash = studyHash(); } }), "log y"),
     el("label", {}, el("input", { type: "checkbox", checked: state.frontierOnly, onchange: (e) => { state.frontierOnly = e.target.checked; drawBody(); } }), "frontier only"));
+
+  // Live run status / timing banner
+  let liveBanner = null;
+  const running = ft.running || [];
+  if (running.length) {
+    const r0 = running[running.length - 1];
+    const elapsedS = r0.started ? Math.max(0, (Date.now() - Date.parse(r0.started)) / 1000) : null;
+    const pSummary = Object.entries(r0.params || {}).map(([k, v]) => `${k}=${fmt(v, 2)}`).join(", ");
+    liveBanner = el("div", { class: "banner live" },
+      el("span", { class: "live-dot" }),
+      el("b", {}, running.length === 1 ? `Trial ${r0.trial} running` : `${running.length} trials running (latest #${r0.trial})`),
+      r0.started ? el("span", { class: "ts", title: fmtFullTime(r0.started) }, `started ${fmtTime(r0.started)}`) : null,
+      r0.started ? el("span", { class: "badge live ts", "data-since": r0.started }, `${fmtDur(elapsedS)} elapsed`) : null,
+      el("span", { class: "small" }, `${ft.points.length} complete`),
+      ft.avg_duration_s ? el("span", { class: "small muted" }, `~${fmtDur(ft.avg_duration_s)}/trial`) : null,
+      ft.last_updated ? el("span", { class: "small muted ts", title: fmtFullTime(ft.last_updated) }, `last update ${fmtTime(ft.last_updated)}`) : null,
+      pSummary ? el("span", { class: "small muted mono" }, pSummary) : null);
+  } else if (ft.last_updated || ft.avg_duration_s) {
+    liveBanner = el("div", { class: "small muted", style: "margin:-4px 0 10px;display:flex;gap:14px;flex-wrap:wrap" },
+      ft.last_updated ? el("span", { class: "ts", title: fmtFullTime(ft.last_updated) }, `Last trial: ${fmtTime(ft.last_updated)}`) : null,
+      ft.avg_duration_s ? el("span", { class: "ts" }, `Avg pace: ${fmtDur(ft.avg_duration_s)}/trial`) : null);
+  }
 
   // Edge warning banner
   const frontPts = ft.points.filter((p) => p.rank === 1);
@@ -802,6 +960,7 @@ async function viewStudies(ov, params) {
     const tip = (p) => el("div", {},
       el("b", {}, `Trial ${trialLabel(p)}`),
       p.rank === 1 ? " · frontier" : ` · rank ${p.rank}`, p.selected ? " · selected" : "", p.refined ? " · refined" : "",
+      p.completed ? el("div", { class: "muted small ts" }, `${fmtTime(p.completed)}${p.duration_s != null ? ` · ${fmtDur(p.duration_s)}` : ""}`) : null,
       p.edges && p.edges.length ? el("div", { style: "margin:4px 0" }, p.edges.map((h) => el("span", { class: "badge warn", style: "margin-right:4px" }, h))) : null,
       kvTable({ [state.x]: p.metrics[state.x], [state.y]: p.metrics[state.y], ...Object.fromEntries(ft.objectives.map((o) => [o, p.metrics[o]])) }),
       el("div", { class: "muted small", style: "margin-top:4px" }, "Click to pin full params"));
@@ -826,6 +985,9 @@ async function viewStudies(ov, params) {
         el("h3", {}, `Trial ${trialLabel(pinned)}`,
           pinned.rank === 1 ? el("span", { class: "badge accent" }, "frontier") : el("span", { class: "badge tag" }, `rank ${pinned.rank}`),
           pinned.selected ? el("span", { class: "badge warn" }, "selected") : null),
+        (pinned.completed || pinned.started) ? el("div", { class: "small muted ts", style: "margin:-4px 0 8px", title: [pinned.started && `Started: ${fmtFullTime(pinned.started)}`, pinned.completed && `Completed: ${fmtFullTime(pinned.completed)}`].filter(Boolean).join(" · ") },
+          pinned.completed ? `Completed ${fmtTime(pinned.completed)}` : `Started ${fmtTime(pinned.started)}`,
+          pinned.duration_s != null ? ` (${fmtDur(pinned.duration_s)})` : "") : null,
         pinned.edges && pinned.edges.length ? el("div", { style: "margin-bottom:8px" },
           pinned.edges.map((h) => el("span", { class: "badge warn", style: "margin-right:4px" }, "⚠ ", h))) : null,
         el("h4", {}, "Metrics"), kvTable(pinned.metrics),
@@ -851,11 +1013,14 @@ async function viewStudies(ov, params) {
     const objs = ft.objectives;
     const extraMetrics = ft.metrics.filter((m) => !objs.includes(m));
     const hasAnyEdge = frontPts.some((p) => p.edges && p.edges.length);
+    const hasAnyTime = frontPts.some((p) => p.completed);
     const fCols = [
       { key: "trial", val: (p) => p.trial },
       ...objs.map((o) => ({ key: `m:${o}`, val: (p) => p.metrics[o] })),
       ...extraMetrics.map((m) => ({ key: `m:${m}`, val: (p) => p.metrics[m] })),
       ...ft.params.map((k) => ({ key: `p:${k}`, val: (p) => p.params[k] })),
+      { key: "completed", val: (p) => (p.completed ? Date.parse(p.completed) : null) },
+      { key: "dur", val: (p) => p.duration_s },
     ];
     const sortedFront = sortRows(frontPts, "frontier", fCols);
     const fTable = el("div", { class: "tablewrap" }, el("table", { class: "sticky-first" },
@@ -864,6 +1029,8 @@ async function viewStudies(ov, params) {
         objs.map((o) => sortTh(o, "frontier", `m:${o}`, drawBody, { class: "num" })),
         extraMetrics.map((m) => sortTh(m, "frontier", `m:${m}`, drawBody, { class: "num" })),
         ft.params.map((k) => sortTh(k, "frontier", `p:${k}`, drawBody, { class: "num" })),
+        hasAnyTime ? sortTh("completed", "frontier", "completed", drawBody, { class: "num" }) : null,
+        hasAnyTime ? sortTh("dur", "frontier", "dur", drawBody, { class: "num" }) : null,
         hasAnyEdge ? el("th", {}, "edges") : null,
         el("th", {}, "status"))),
       el("tbody", {}, sortedFront.map((p) => el("tr", {
@@ -883,6 +1050,8 @@ async function viewStudies(ov, params) {
             title: rng ? `range: [${fmt(rng[0], 3)}, ${fmt(rng[1], 3)}]` : null,
           }, fmt(p.params[k]), hit === "low" ? " ↓" : hit === "high" ? " ↑" : "");
         }),
+        hasAnyTime ? el("td", { class: "num ts muted", title: fmtFullTime(p.completed) }, fmtTime(p.completed)) : null,
+        hasAnyTime ? el("td", { class: "num ts muted" }, fmtDur(p.duration_s)) : null,
         hasAnyEdge ? el("td", {}, p.edges && p.edges.length ? p.edges.map((h) => el("span", { class: "badge warn", style: "margin-right:3px" }, h)) : el("span", { class: "muted" }, "–")) : null,
         el("td", {}, p.selected ? el("span", { class: "badge warn", style: "margin-right:4px" }, "selected") : null,
           p.refined ? el("span", { class: "badge good" }, "refined") : null))))));
@@ -923,6 +1092,39 @@ async function viewStudies(ov, params) {
       hist.append(b);
     });
 
+    // All trials log (newest first, includes RUNNING trials with live elapsed timer)
+    const recentTrials = [...d.history.trials].reverse();
+    const recentCols = ft.params.length ? ft.params : sortedKeysOf(recentTrials);
+    const recentTable = el("div", { class: "tablewrap" }, el("table", { class: "sticky-first" },
+      el("thead", {}, el("tr", {},
+        el("th", {}, "trial"), el("th", {}, "state"),
+        el("th", { class: "num" }, "started"), el("th", { class: "num" }, "completed"), el("th", { class: "num" }, "dur"),
+        objs.map((o) => el("th", { class: "num" }, o)),
+        recentCols.map((k) => el("th", { class: "num" }, k)))),
+      el("tbody", {}, recentTrials.map((tr) => {
+        const pt = ptByTrial.get(tr.trial);
+        const isRun = tr.state === "RUNNING";
+        const stateCls = isRun ? "live" : tr.state === "COMPLETE" ? (pt && pt.rank === 1 ? "accent" : "tag") : "crit";
+        const stateTxt = isRun ? "● RUNNING" : (pt && pt.rank === 1 ? "FRONTIER" : tr.state);
+        const elapsedS = isRun && tr.started ? Math.max(0, (Date.now() - Date.parse(tr.started)) / 1000) : null;
+        return el("tr", {
+          "data-trial": String(tr.trial),
+          class: `${pt ? "click" : ""} ${isRun ? "row-running" : ""} ${tr.trial === state.pinned ? "sel" : ""}`,
+          onmouseenter: pt ? () => setHover(tr.trial) : null,
+          onmouseleave: pt ? () => setHover(null) : null,
+          onclick: pt ? () => { state.pinned = state.pinned === tr.trial ? null : tr.trial; drawBody(); } : null,
+        },
+          el("td", {}, pt ? trialLabel(pt) : String(tr.trial)),
+          el("td", {}, el("span", { class: `badge ${stateCls}` }, stateTxt)),
+          el("td", { class: "num ts muted", title: fmtFullTime(tr.started) }, fmtTime(tr.started)),
+          el("td", { class: "num ts muted", title: fmtFullTime(tr.completed) }, fmtTime(tr.completed)),
+          isRun && tr.started
+            ? el("td", { class: "num ts", "data-since": tr.started }, `${fmtDur(elapsedS)} elapsed`)
+            : el("td", { class: "num ts muted" }, fmtDur(tr.duration_s)),
+          objs.map((_o, idx) => el("td", { class: "num" }, tr.values ? fmt(tr.values[idx]) : "–")),
+          recentCols.map((k) => el("td", { class: "num" }, tr.params ? fmt(tr.params[k]) : "–")));
+      }))));
+
     bodyWrap.replaceChildren(
       el("div", { class: "row" },
         el("div", { class: "card grow" },
@@ -931,12 +1133,22 @@ async function viewStudies(ov, params) {
           lg, box),
         side),
       el("div", { class: "card" }, el("h3", {}, `Pareto frontier (${frontPts.length} of ${ft.points.length} complete trials)`), fTable),
-      el("h2", {}, "Trial history"), hist);
+      el("h2", {}, "Trial history"), hist,
+      el("div", { class: "card", style: "margin-top:14px" },
+        el("h3", {}, `Recent trials (${recentTrials.length} total, newest first)`,
+          running.length ? el("span", { class: "badge live" }, `${running.length} running`) : null),
+        recentTable));
   };
 
   drawBody();
-  rootBox.append(controls, banner, bodyWrap);
+  rootBox.append(controls, liveBanner, banner, bodyWrap);
   return rootBox;
+}
+
+function sortedKeysOf(trials) {
+  const s = new Set();
+  for (const t of trials) if (t.params) for (const k of Object.keys(t.params)) s.add(k);
+  return [...s].sort();
 }
 
 // ------------------------------------------------------------------ Tree helpers

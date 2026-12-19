@@ -26,6 +26,17 @@
   </nav>
   <div class="top-actions">
     <span id="loading-dot" class="loading-dot" hidden title="Loading…"></span>
+    <span id="live-wrap" class="live-wrap" hidden>
+      <span id="live-dot" class="live-dot" hidden></span>
+      <select id="live-select" class="live-select" title="Auto-refresh interval" aria-label="Auto-refresh interval">
+        <option value="0">Auto: Off</option>
+        <option value="5">Auto: 5s</option>
+        <option value="15">Auto: 15s</option>
+        <option value="30">Auto: 30s</option>
+        <option value="60">Auto: 60s</option>
+      </select>
+      <span id="live-stamp" class="live-stamp mono" title="Last checked"></span>
+    </span>
     <button id="btn-refresh" class="icon-btn" title="Refresh data (r)" type="button">↻</button>
     <button id="btn-theme" class="icon-btn" title="Switch color theme" type="button">Theme: Auto</button>
   </div>
