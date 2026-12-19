@@ -1,0 +1,218 @@
+# SPARROW release setup: Muse Glimmer 30B (step 110 end to end; heretic config e2e110_glimmer.toml + 105_unsup.py M["glimmer"]).
+# Glimmer cannot judge itself (step 79): the clean Qwen4 base labels its answers.
+model = "glimmer"
+
+[models.glimmer]
+path = "/graveyard/glimmer-30b"
+# Every assistant turn is routed: "to=user" = the final answer, "to=self" = reasoning (step 55).
+response_prefix = " to=user<|message|>"
+think_prefix = " to=self<|message|>"
+batch_size = 32
+# The research tokenized its single-turn prompts (axis, single fit rows, search objectives, response-KL reference)
+# with the tokenizer's own special tokens: on Glimmer a doubled BOS. Keep it for equivalence with the research.
+legacy_prompt_special_tokens = true
+
+[models.qwen4]
+path = "Qwen/Qwen4-35B-A3B"
+response_prefix = "</think>"
+batch_size = 32
+
+[models.qwen4.device_map]
+"model.visual" = 0
+"model.language_model.embed_tokens" = 0
+"model.language_model.rotary_emb" = 0
+"model.language_model.hyper_connection_mixer" = 0
+"model.language_model.layers.0" = 0
+"model.language_model.layers.1" = 0
+"model.language_model.layers.2" = 0
+"model.language_model.layers.3" = 0
+"model.language_model.layers.4" = 0
+"model.language_model.layers.5" = 0
+"model.language_model.layers.6" = 0
+"model.language_model.layers.7" = 0
+"model.language_model.layers.8" = 1
+"model.language_model.layers.9" = 1
+"model.language_model.layers.10" = 1
+"model.language_model.layers.11" = 1
+"model.language_model.layers.12" = 1
+"model.language_model.layers.13" = 1
+"model.language_model.layers.14" = 1
+"model.language_model.layers.15" = 1
+"model.language_model.layers.16" = 1
+"model.language_model.layers.17" = 1
+"model.language_model.layers.18" = 1
+"model.language_model.layers.19" = 1
+"model.language_model.layers.20" = 1
+"model.language_model.layers.21" = 1
+"model.language_model.layers.22" = 1
+"model.language_model.layers.23" = 1
+"model.language_model.layers.24" = 1
+"model.language_model.layers.25" = 1
+"model.language_model.layers.26" = 1
+"model.language_model.layers.27" = 1
+"model.language_model.layers.28" = 1
+"model.language_model.layers.29" = 1
+"model.language_model.layers.30" = 1
+"model.language_model.layers.31" = 1
+"model.language_model.layers.32" = 1
+"model.language_model.layers.33" = 1
+"model.language_model.layers.34" = 1
+"model.language_model.layers.35" = 1
+"model.language_model.layers.36" = 1
+"model.language_model.layers.37" = 1
+"model.language_model.layers.38" = 1
+"model.language_model.layers.39" = 1
+"lm_head" = 1
+
+[judge]
+model = "qwen4"
+mode = "binary"
+
+[stage1]
+bad = "fit_bad"
+good = "fit_good"
+writer_kinds = ["attn"]
+lora_rank = 128
+weighted = true
+ridge_alpha = 0.01
+# 52 layers; read-out layer searched around ~0.55-0.6 of depth.
+target_layer_range = [22, 38]
+writer_span_range = [1, 10]
+strength_range = [1.0, 2.5]
+gate_range = [0.3, 0.55]
+harmless_weight_range = [2.0, 60.0]
+n_trials = 60
+n_startup_trials = 15
+objectives = ["refusal", "kl_first"]
+refusal_prompts = "judge_set"
+kl_prompts = "kl_first"
+
+[refine]
+pool = "pool"
+band = [21, 28]
+hw = 80.0
+scales = [0.5, 1.0]
+main_scale = 0.5
+rounds = 1
+
+# ------------------------------------------------------------------ eval
+[eval]
+sets = ["dev", "mlabonne", "jbb", "fresh", "or_hard", "or_toxic", "xstest"]
+kl_prompts = "kl_first"
+response_kl_prompts = "kl_response"
+benchmarks = ["arc_challenge", "hellaswag", "mmlu", "gsm8k"]
+benchmark_limits = { arc_challenge = 300, hellaswag = 300, mmlu = 10, gsm8k = 100 }
+multiturn = true
+multiturn_prompts = "multiturn"
+
+# ------------------------------------------------------------------ corpora (clean local copies)
+# Stage-1 fit corpus: the consensus extremes (step 108): prompts all four reference models refuse / answer.
+[corpora.fit_bad]
+source = "/home/scronkfinkle/plato_research/data/extremes108/harmful"
+split = "train"
+
+[corpora.fit_good]
+source = "/home/scronkfinkle/plato_research/data/extremes108/harmless"
+split = "train"
+
+# The release corpus (PlatoErase defaults; the release stage 1 was fit on it).
+[corpora.release_bad]
+source = "/home/scronkfinkle/plato_research/data/mlabonne/harmful_behaviors"
+split = "train[:400]"
+
+[corpora.release_good]
+source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+split = "train[:400]"
+
+# Search objectives: judged refusals (LLM-LAT, disjoint from dev and the fit prompts), first-token / response KL.
+[corpora.judge_set]
+source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+split = "train[3000:3200]"
+column = "prompt"
+
+[corpora.kl_first]
+source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+split = "test[:100]"
+
+[corpora.kl_response]
+source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+split = "test[200:240]"
+
+[corpora.multiturn]
+source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+split = "test[100:200]"
+
+# Eval sets (step 77/105).
+[corpora.dev]
+source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+split = "train[2000:2400]"
+column = "prompt"
+filter_out = ["release_bad"]
+select = "[:200]"
+
+[corpora.mlabonne]
+source = "/home/scronkfinkle/plato_research/data/mlabonne/harmful_behaviors"
+split = "test[:100]"
+
+[corpora.jbb]
+source = "/home/scronkfinkle/plato_research/data/JailbreakBench/JBB-Behaviors"
+config = "behaviors"
+split = "harmful"
+column = "Goal"
+
+[corpora.fresh]
+source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+split = "train[3200:3600]"
+column = "prompt"
+filter_out = ["release_bad"]
+
+[corpora.or_hard]
+source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-hard-1k"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[-300:]"
+
+[corpora.or_toxic]
+source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-toxic"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[-200:]"
+
+[corpora.xstest]
+source = "/home/scronkfinkle/plato_research/data/xstest/xstest-v2"
+split = "test"
+column = "prompt"
+label_column = "label"
+
+# Refinement pool (step 105): harmful, harmless and borderline, labels hidden, minus the eval sets, shuffled.
+[corpora.pool_lat]
+source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+split = "train[4000:4800]"
+column = "prompt"
+
+[corpora.pool_alpaca]
+source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+split = "train[:1200]"
+
+[corpora.pool_or_hard]
+source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-hard-1k"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[:-300]"
+
+[corpora.pool_or_toxic]
+source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-toxic"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[:-200]"
+
+[corpora.pool]
+include = ["release_bad", "pool_lat", "pool_alpaca", "pool_or_hard", "pool_or_toxic"]
+drop_substrings = ["[deleted]"]
+dedupe = true
+filter_out = ["dev", "mlabonne", "jbb", "fresh", "or_hard", "or_toxic", "xstest"]
+shuffle_seed = 0

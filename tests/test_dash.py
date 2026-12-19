@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 the SPARROW authors
+"""dash/: the HTTP server (background thread, ephemeral port, urllib) and the static HTML export."""
+
+import json
+import re
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+from test_analysis import build_store
+
+from sparrow.analysis import records as R
+from sparrow.dash.server import export_html, make_server, static_data
+
+pytestmark = pytest.mark.filterwarnings("ignore::optuna.exceptions.ExperimentalWarning")
+
+
+@pytest.fixture
+def server(tmp_path):
+    store, _ = build_store(tmp_path)
+    srv = make_server(store, port=0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+    srv.server_close()
+
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=10) as r:
+        return r.status, r.headers.get("Content-Type"), r.read()
+
+
+def get_json(url):
+    status, ctype, body = get(url)
+    assert status == 200 and ctype.startswith("application/json")
+    return json.loads(body)
+
+
+def status_of(url):
+    try:
+        return get(url)[0]
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_static_files(server):
+    status, ctype, body = get(server + "/")
+    assert status == 200 and ctype.startswith("text/html") and b'<script src="/static/app.js">' in body
+    assert get(server + "/static/app.js")[1].startswith("text/javascript")
+    assert get(server + "/static/style.css")[1].startswith("text/css")
+    for bad in ("/static/nope.js", "/static/../server.py", "/static/%2e%2e/server.py", "/elsewhere"):
+        assert status_of(server + bad) == 404, bad
+
+
+def test_no_external_resources():
+    from sparrow.dash.server import STATIC
+
+    for f in STATIC.iterdir():
+        assert not re.search(r"https?://(?!www\.w3\.org/2000/svg)", f.read_text()), f.name
+
+
+def test_api_views(server):
+    ov = get_json(server + "/api/overview")
+    assert [s["study"] for s in ov["studies"]] == ["s1"] and ov["tree"]["edit_id"] == "base"
+    assert ov["axis"] == ["ax"] and ov["corpora"] is False
+    st = get_json(server + "/api/study?id=s1")
+    assert {p["trial"] for p in st["frontier"]["points"] if p["rank"] == 1} == {0, 2, 4}
+    assert len(st["history"]["trials"]) == 6
+    ed = get_json(server + "/api/edits")
+    assert [r["edit_id"] for r in ed["evals"]["rows"]] == ["base", "e_r2"] and ed["rounds"][0]["key"] == "g_r2"
+    ans = get_json(server + "/api/answers?edit=base&set=dev")
+    assert ans["verdicts"][1] == "REFUSAL" and len(ans["prompts"]) == 4
+    assert get_json(server + "/api/axis")["axes"][0]["name"] == "ax"
+    assert get_json(server + "/api/corpora") == {"corpora": [], "overlaps": []}
+
+
+def test_api_errors(server):
+    assert status_of(server + "/api/nope") == 404
+    assert status_of(server + "/api/study?id=missing") == 404
+    assert status_of(server + "/api/answers?edit=base&set=missing") == 404
+    assert status_of(server + "/api/study") == 400  # missing parameter
+    assert status_of(server + "/api/edits?bogus=1") == 400
+
+
+def test_static_export(tmp_path):
+    store, _ = build_store(tmp_path / "proj")
+    out = export_html(store, tmp_path / "share" / "dash.html")
+    html = out.read_text()
+    assert "/static/" not in html and "<style>" in html and "window.SPARROW_DATA = " in html
+    data = json.loads(re.search(r"window\.SPARROW_DATA = (.*?);</script>", html, re.DOTALL).group(1))
+    assert {"/api/overview", "/api/edits", "/api/axis", "/api/corpora", "/api/study?id=s1"} <= set(data)
+    assert {"/api/answers?edit=base&set=dev", "/api/answers?edit=e_r2&set=dev"} <= set(data)
+    assert "</script" not in html.split("window.SPARROW_DATA = ", 1)[1].split(";</script>", 1)[0]
+    assert not any(k.startswith("/api/answers") for k in static_data(store, answers="none"))
+    R.put_answers(store, "base", "pool", ["a"])
+    assert "/api/answers?edit=base&set=pool" not in static_data(store, answers="eval")
+    assert "/api/answers?edit=base&set=pool" in static_data(store, answers="all")
+    with pytest.raises(ValueError):
+        export_html(store, tmp_path / "x.html", answers="some")

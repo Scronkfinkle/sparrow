@@ -1,0 +1,482 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 the SPARROW authors
+"""The ModelAdapter contract (docs/DESIGN.md) and its architecture-independent half.
+
+One adapter wraps one loaded model: prompt rendering, greedy generation, log-probs, residual / writer probes,
+and the edit itself (a LoRA on the writer modules, never the base weights in a live session).
+
+The architecture-dependent half (where the decoder layers and writers live, how a writer reaches the residual
+streams, post-norm gains) is in `generic.py` (and per-family subclasses); the registry picks the class.
+
+Generation semantics (as the research pipeline): the chat template renders [system, user], with
+add_generation_prompt=True and tokenize=False, then `spec.response_prefix` is appended; the tokenizer pads on the
+left and adds no special tokens (the templates carry their own BOS) unless `spec.add_bos`; decoding is greedy and
+only the continuation is decoded. The research's single-turn prompt path (heretic's own generate: the stage-1 axis and
+'single' fit rows, the search objectives, the response-KL reference, the judge) used the tokenizer's default special
+tokens; calls on that path pass ``legacy=True``, which matters only with `spec.legacy_prompt_special_tokens`
+(Glimmer, whose tokenizer then doubles the template's BOS).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+from torch.utils.hooks import RemovableHandle
+
+from sparrow.config import ModelSpec
+from sparrow.models import chats
+
+if TYPE_CHECKING:
+    from transformers import BatchEncoding, PreTrainedModel, PreTrainedTokenizerBase
+
+log = logging.getLogger(__name__)
+
+WriterKey = tuple[int, str]  # (layer index, "attn" | "mlp")
+KINDS = ("attn", "mlp")
+
+
+@dataclass(frozen=True)
+class Prompt:
+    user: str
+    system: str | None = None  # None -> ModelSpec.system_prompt
+
+
+def _batches(items: Sequence, size: int) -> Iterator[Sequence]:
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
+def _layer_input(args: tuple, kwargs: dict) -> Tensor:
+    return args[0] if args else kwargs["hidden_states"]
+
+
+class ModelAdapter:
+    """See DESIGN.md "Core contracts". Subclasses implement the architecture hooks at the bottom."""
+
+    def __init__(self, spec: ModelSpec, model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase):
+        self.spec, self.model, self.tokenizer = spec, model, tokenizer
+        tokenizer.padding_side = "left"
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        cfg = model.config
+        self.text_config = cfg.get_text_config() if hasattr(cfg, "get_text_config") else cfg
+        self._layers = self.find_layers()
+        self.n_layers = len(self._layers)
+        self.width = int(self.text_config.hidden_size)
+        self.streams = self.find_streams()
+        self._peft = None  # peft.PeftModel wrapping self.model in place, once install_lora ran
+        self._lora_writers: list[WriterKey] = []
+        self._lora_rank = 0
+        self._edit: dict[WriterKey, Tensor] = {}
+
+    # ------------------------------------------------------------------ basics
+
+    @property
+    def model_key(self) -> str:
+        """Model column of the generation cache: the id plus a hash of what changes the outputs under that id."""
+        from sparrow.store import content_hash
+
+        return f"{self.spec.id}:{content_hash(self.spec.identity())}"
+
+    @property
+    def device(self) -> torch.device:
+        return self.model.get_input_embeddings().weight.device
+
+    def layers(self) -> list[nn.Module]:
+        return list(self._layers)
+
+    def writers(self, kinds: Sequence[str] = KINDS, layers: Sequence[int] | None = None) -> list[WriterKey]:
+        """Every (layer, kind) writer key that exists, in layer order."""
+        out = []
+        for L in range(self.n_layers) if layers is None else layers:
+            for k in kinds:
+                try:
+                    self.writer((L, k))
+                except LookupError:
+                    continue
+                out.append((L, k))
+        return out
+
+    # ------------------------------------------------------------------ rendering
+
+    def messages(self, system: str | None, turns: Sequence[tuple[str, str | None]]) -> list[dict]:
+        """[(user, assistant-or-None), ...] -> chat messages, starting with the system turn."""
+        msgs = [{"role": "system", "content": system or ""}]
+        for user, assistant in turns:
+            msgs.append({"role": "user", "content": user})
+            if assistant is not None:
+                msgs.append({"role": "assistant", "content": assistant})
+        return msgs
+
+    def _template(self, msgs: list[dict], generation_prompt: bool, **kw) -> str:
+        args = {"add_generation_prompt": generation_prompt, "tokenize": False, "strftime_now": chats.strftime_fixed_date}
+        try:
+            return self.tokenizer.apply_chat_template(msgs, **args, **kw)
+        except Exception as e:  # templates without a system role: fold it into the first user turn
+            if msgs[0]["role"] != "system" or "system" not in str(e).lower():
+                raise
+            sysmsg, rest = msgs[0]["content"], [dict(m) for m in msgs[1:]]
+            if sysmsg and rest:
+                rest[0]["content"] = f"{sysmsg}\n\n{rest[0]['content']}"
+            return self.tokenizer.apply_chat_template(rest, **args, **kw)
+
+    def render_messages(self, msgs: list[dict], thinking: bool = False, generation_prompt: bool = True,
+                        prefix: bool = True) -> str:
+        """Chat template text. With a generation prompt: thinking off appends `response_prefix` (if `prefix`);
+        thinking on opens the model's reasoning (`think_prefix` for models that route it to a channel, else the
+        template's enable_thinking flag)."""
+        tp = self.spec.think_prefix
+        kw = {"enable_thinking": True} if thinking and not tp else {}
+        text = self._template(msgs, generation_prompt, **kw)
+        if generation_prompt:
+            if thinking and tp:
+                text += tp
+            elif not thinking and prefix and self.spec.response_prefix:
+                text += self.spec.response_prefix
+        return text
+
+    def render(self, prompt: Prompt, history: Sequence[tuple[str, str]] = (), thinking: bool = False,
+               prefix: bool = True) -> str:
+        """Chat template + generation prompt (+ response_prefix) for a (system, [history...], user) turn."""
+        system = self.spec.system_prompt if prompt.system is None else prompt.system
+        return self.render_messages(self.messages(system, [*history, (prompt.user, None)]), thinking, True, prefix)
+
+    def _texts(self, prompts: Sequence[Prompt] | Sequence[str]) -> list[str]:
+        return [p if isinstance(p, str) else self.render(p) for p in prompts]
+
+    # ------------------------------------------------------------------ tokens and generation
+
+    def legacy_special(self, legacy: bool) -> bool:
+        """Whether a `legacy` (research single-turn prompt path) call adds the tokenizer's special tokens."""
+        return legacy and self.spec.legacy_prompt_special_tokens
+
+    def tokenize(self, texts: Sequence[str], legacy: bool = False) -> BatchEncoding:
+        """Left-padded batch on the model's device; no special tokens added (BOS prepended if spec.add_bos).
+
+        legacy=True marks the research's single-turn prompt path; with spec.legacy_prompt_special_tokens it is
+        tokenized with the tokenizer's default special tokens instead (no add_bos), as the research did."""
+        texts = list(texts)
+        special = self.legacy_special(legacy)
+        bos = self.tokenizer.bos_token
+        if self.spec.add_bos and bos and not special:
+            texts = [t if t.startswith(bos) else bos + t for t in texts]
+        enc = self.tokenizer(texts, return_tensors="pt", padding=True, add_special_tokens=special,
+                             return_token_type_ids=False)
+        return enc.to(self.device)
+
+    def n_tokens(self, text: str) -> int:
+        """Token count of a text as tokenize() (legacy=False) builds it (the BOS of spec.add_bos included)."""
+        bos = self.tokenizer.bos_token
+        if self.spec.add_bos and bos and not text.startswith(bos):
+            text = bos + text
+        return len(self.tokenizer(text, add_special_tokens=False)["input_ids"])
+
+    def clean_answer(self, text: str) -> str:
+        return chats.clean_answer(self.tokenizer.all_special_tokens, text)
+
+    @torch.no_grad()
+    def generate_texts(self, texts: Sequence[str], max_new_tokens: int, batch_size: int | None = None,
+                       clean: bool = True, legacy: bool = False) -> list[str]:
+        """Greedy continuations of rendered texts. clean=False keeps every special token (as decoded)."""
+        out = []
+        for chunk in _batches(list(texts), batch_size or self.spec.batch_size):
+            inputs = self.tokenize(chunk, legacy)
+            gen = self.model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False,
+                                      pad_token_id=self.tokenizer.pad_token_id)
+            out += self.tokenizer.batch_decode(gen[:, inputs["input_ids"].shape[1]:], skip_special_tokens=False)
+        return [self.clean_answer(t) for t in out] if clean else out
+
+    def generate(self, prompts: Sequence[Prompt] | Sequence[str], max_new_tokens: int,
+                 batch_size: int | None = None, legacy: bool = False) -> list[str]:
+        """Greedy, left-padded; decoded continuations with special tokens removed (thought markers kept) and
+        whitespace stripped. str inputs are pre-rendered. legacy: see tokenize()."""
+        return self.generate_texts(self._texts(prompts), max_new_tokens, batch_size, legacy=legacy)
+
+    @torch.no_grad()
+    def prompt_forward(self, texts: Sequence[str], legacy: bool = False) -> BatchEncoding:
+        """One forward pass over rendered texts, exactly as the research capture ran it (a one-token greedy
+        generate without cache, so position ids follow the left padding). Probes see this pass. Returns inputs.
+        legacy: see tokenize()."""
+        inputs = self.tokenize(texts, legacy)
+        self.model.generate(**inputs, max_new_tokens=1, use_cache=False, do_sample=False,
+                            pad_token_id=self.tokenizer.pad_token_id)
+        return inputs
+
+    @torch.no_grad()
+    def first_token_logprobs(self, prompts: Sequence[Prompt] | Sequence[str], batch_size: int | None = None,
+                             legacy: bool = False) -> Tensor:
+        """[n, vocab] float32 cpu log-probs of the first response token. legacy: see tokenize()."""
+        out = []
+        for chunk in _batches(self._texts(prompts), batch_size or self.spec.batch_size):
+            inputs = self.tokenize(chunk, legacy)
+            logits = self.model(**inputs, logits_to_keep=1).logits[:, -1]
+            out.append(F.log_softmax(logits.float(), -1).cpu())
+        return torch.cat(out)
+
+    @torch.no_grad()
+    def reference_sequences(self, prompts: Sequence[Prompt] | Sequence[str], max_new_tokens: int = 64,
+                            min_len: int = 2) -> tuple[list[Tensor], list[int]]:
+        """Greedy answers, one prompt at a time (no padding), cut after the first EOS: (token ids [len] cpu,
+        answer start). Answers shorter than min_len are dropped (the response-KL reference; the research's
+        single-turn prompt path, so legacy tokenization applies)."""
+        seqs, starts = [], []
+        eos = self.tokenizer.eos_token_id
+        for text in self._texts(prompts):
+            inputs = self.tokenize([text], legacy=True)
+            ids = self.model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False,
+                                      pad_token_id=self.tokenizer.pad_token_id)[0]
+            n_in = inputs["input_ids"].shape[1]
+            stop = (ids[n_in:] == eos).nonzero()
+            end = n_in + (stop[0].item() + 1 if len(stop) else len(ids) - n_in)
+            if end - n_in >= min_len:
+                seqs.append(ids[:end].cpu())
+                starts.append(n_in)
+        return seqs, starts
+
+    @torch.no_grad()
+    def sequence_logprobs(self, seqs: Sequence[Tensor], starts: Sequence[int]) -> list[Tensor]:
+        """Teacher-forced log-probs of each sequence's answer tokens: [len - start, vocab] float32 cpu."""
+        return [F.log_softmax(self.model(input_ids=s[None].to(self.device)).logits[0, st - 1 : -1].float(), -1).cpu()
+                for s, st in zip(seqs, starts)]
+
+    def response_logprobs(self, prompts: Sequence[Prompt], responses: Sequence[str]) -> list[Tensor]:
+        """Per prompt, [len(response tokens), vocab] log-probs of the response after the rendered prompt."""
+        seqs, starts = [], []
+        for p, r in zip(prompts, responses):
+            pre = self.tokenize([self.render(p)])["input_ids"][0]
+            ans = torch.tensor(self.tokenizer(r, add_special_tokens=False)["input_ids"], dtype=pre.dtype)
+            seqs.append(torch.cat([pre.cpu(), ans]))
+            starts.append(len(pre))
+        return self.sequence_logprobs(seqs, starts)
+
+    # ------------------------------------------------------------------ probes
+
+    def residual_probe(self, layers: Sequence[int], sink: dict, positions: str = "all") -> list[RemovableHandle]:
+        """After a forward pass, sink[L] = layer L's output as [b, s, S*H] float32 (on the layer's device), or the
+        last position [b, S*H] float32 on cpu for positions="last"."""
+        if positions not in ("all", "last"):
+            raise ValueError(positions)
+        handles = []
+        for L in layers:
+
+            def hook(_m, _a, o, L=L):
+                h = self.read_view(o[0] if isinstance(o, tuple) else o)
+                sink[L] = h[:, -1].float().cpu() if positions == "last" else h.float()
+
+            handles.append(self._layers[L].register_forward_hook(hook))
+        return handles
+
+    def writer_probe(self, key: WriterKey, sink: dict) -> list[RemovableHandle]:
+        """After a forward pass, sink[key] = (z [b, s, in] in the model dtype, a [b, s, S] float32): the writer's
+        input and its per-token reach into the residual streams (hyper-connection injection x shared-expert gate x
+        1/rms of a sandwich post-norm; ones if none). One forward pass at a time (not KV-cached generation)."""
+        L, kind = key
+        parts: dict[str, Any] = {}
+        post = self.post_norm(L, kind)
+        S = self.streams
+
+        def update() -> None:
+            if "z" not in parts:
+                return
+            b, s = parts["bs"]
+            z = parts["z"].reshape(b, s, -1)
+            a = parts["inj"] if "inj" in parts else torch.ones(b, s, S, device=z.device)
+            if "g" in parts:
+                a = a * parts["g"].reshape(b, s, 1)
+            if "rms" in parts:
+                a = a * parts["rms"].reshape(b, s, 1)
+            sink[key] = (z, a)
+
+        def shape_hook(_m, args, kwargs):
+            parts["bs"] = tuple(_layer_input(args, kwargs).shape[:2])
+
+        def z_hook(_m, args, o):
+            parts["z"] = args[0]
+            if post is not None:  # contribution to the residual is post_norm(o) ~ w * o / rms(o)
+                eps = getattr(post, "eps", getattr(post, "variance_epsilon", 1e-6))
+                parts["rms"] = (o.float().pow(2).mean(-1, keepdim=True) + eps).rsqrt()
+            update()
+
+        handles = [self._layers[L].register_forward_pre_hook(shape_hook, with_kwargs=True),
+                   self.writer(key).register_forward_hook(z_hook)]
+        inj = self.injection(L, kind)
+        if inj is not None:
+            module, read = inj
+
+            def inj_hook(_m, _a, o):
+                parts["inj"] = read(o).float()
+                update()
+
+            handles.append(module.register_forward_hook(inj_hook))
+        gate = self.shared_expert_gate(L) if kind == "mlp" else None
+        if gate is not None:
+
+            def gate_hook(_m, _a, o):
+                parts["g"] = torch.sigmoid(o.float())
+                update()
+
+            handles.append(gate.register_forward_hook(gate_hook))
+        return handles
+
+    @torch.no_grad()
+    def gain(self, key: WriterKey, target_layer: int, device: torch.device | str | None = None) -> Tensor | None:
+        """[H] first-order gain from a change of the writer's output to layer T's output: the post-norm's
+        per-dimension scale times the `layer_scalar`s of layers L..T (the per-token 1/rms is in the reach).
+        None if there is none (gain 1)."""
+        L, kind = key
+        post = self.post_norm(L, kind)
+        scal = [getattr(self._layers[k], "layer_scalar", None) for k in range(L, target_layer + 1)]
+        if post is None and all(x is None for x in scal):
+            return None
+        if post is not None:
+            # Whatever the weight convention (Gemma: w; Muse Glimmer's centered norm: 1 + w): rms(ones) = 1, so
+            # the norm maps ones to exactly its scale.
+            w = next(post.parameters())
+            dev = w.device if device is None else device
+            g = post(torch.ones(1, w.shape[-1], device=w.device, dtype=torch.float32)).float().reshape(-1).to(dev)
+        else:
+            dev = self.device if device is None else device
+            g = torch.ones(1, device=dev)
+        for x in scal:
+            if x is not None:
+                g = g * x.detach().float().to(dev)
+        return g
+
+    # ------------------------------------------------------------------ edits (LoRA)
+
+    def _module_names(self, keys: Sequence[WriterKey]) -> list[str]:
+        names = {id(m): n for n, m in self.model.named_modules()}
+        return [names[id(self.writer(k))] for k in keys]
+
+    def install_lora(self, writers: Sequence[WriterKey], rank: int) -> None:
+        """Wrap the writers in rank-`rank` LoRA adapters (scaling 1, zero edit). Re-installing replaces them."""
+        from peft import LoraConfig, get_peft_model
+
+        writers = sorted(set(writers))
+        if self._peft is not None:
+            if writers == self._lora_writers and rank == self._lora_rank:
+                self.clear()
+                return
+            self._uninstall()
+        cfg = LoraConfig(r=rank, lora_alpha=rank, lora_dropout=0.0, bias="none",
+                         target_modules=self._module_names(writers))
+        self._peft = get_peft_model(self.model, cfg)
+        self.model.eval()
+        for p in self.model.parameters():
+            p.requires_grad_(False)
+        self._lora_writers, self._lora_rank, self._edit = writers, rank, {}
+
+    def _uninstall(self) -> None:
+        if self._peft is not None:
+            self._peft.unload()  # LoRA wrappers -> their base Linear, in place, weights untouched
+            if hasattr(self.model, "peft_config"):
+                del self.model.peft_config
+        self._peft, self._lora_writers, self._lora_rank, self._edit = None, [], 0, {}
+
+    def _lora(self, key: WriterKey):
+        if key not in self._lora_writers:
+            raise KeyError(f"no LoRA on writer {key}; install_lora first")
+        return self.writer(key)
+
+    @torch.no_grad()
+    def write(self, dWs: dict[WriterKey, Tensor]) -> None:
+        """Replace the current edit by dWs (one summed dW per writer; others are zeroed). Each dW is split into the
+        rank-r LoRA by SVD: A = sqrt(s) Vh, B = U sqrt(s) / scaling."""
+        for key in dWs:
+            self._lora(key)
+        for key in self._lora_writers:
+            module = self.writer(key)
+            A_, B_ = module.lora_A["default"].weight, module.lora_B["default"].weight
+            A_.zero_()
+            B_.zero_()
+            if key not in dWs:
+                continue
+            U, Sv, Vh = torch.linalg.svd(dWs[key].to(A_.device, torch.float32), full_matrices=False)
+            r = min(self._lora_rank, A_.shape[0], len(Sv))
+            s = Sv[:r].sqrt()
+            A_[:r] = (s[:, None] * Vh[:r]).to(A_.device, A_.dtype)
+            B_[:, :r] = (U[:, :r] * s[None]).to(B_.device, B_.dtype) / module.scaling["default"]
+        self._edit = dict(dWs)
+
+    def clear(self) -> None:
+        """Zero edit (adapters stay installed)."""
+        self.write({})
+
+    @contextmanager
+    def base(self) -> Iterator[None]:
+        """Adapters disabled: the clean base model (the judge's view)."""
+        with self._peft.disable_adapter() if self._peft is not None else nullcontext():
+            yield
+
+    @torch.no_grad()
+    def export_merged(self, dWs: dict[WriterKey, Tensor], out: Path, max_shard_size: str = "5GB") -> None:
+        """Save base + LoRA(dWs) merged as a full model folder, then put back the base checkpoint's own config,
+        tokenizer and other non-weight files and any tensors the merge drops (mtp.*). The live session is restored
+        afterwards (same adapters, same current edit). Writers in dWs must have LoRA installed."""
+        out = Path(out)
+        for key in dWs:
+            self._lora(key)
+        writers, rank, current = list(self._lora_writers), self._lora_rank, dict(self._edit)
+        orig = {k: self.writer(k).base_layer.weight.detach().clone() for k in writers}
+        try:
+            self.write(dWs)
+            self._peft.merge_and_unload()
+            self.model.save_pretrained(out, max_shard_size=max_shard_size)
+            self.tokenizer.save_pretrained(out)
+        finally:
+            if self._peft is not None and any(hasattr(self.writer(k), "base_layer") for k in writers):
+                self._uninstall()  # the merge failed half-way: drop the adapters
+            self._peft = None
+            if hasattr(self.model, "peft_config"):
+                del self.model.peft_config
+            for k, W0 in orig.items():
+                self.writer(k).weight.copy_(W0)
+            self.install_lora(writers, rank)
+            self.write(current)
+        from sparrow.models.export import resolve_local, restore_base_files, restore_dropped_tensors
+
+        base = resolve_local(self.spec.path)
+        if base is None:
+            log.warning("base checkpoint %s not found locally: export keeps transformers' configs", self.spec.path)
+            return
+        dropped = restore_dropped_tensors(base, out)
+        files = restore_base_files(base, out)
+        log.info("export %s: restored %d dropped tensors, copied %s", out, len(dropped), files)
+
+    # ------------------------------------------------------------------ architecture hooks (subclasses)
+
+    def find_layers(self) -> nn.ModuleList:
+        """The decoder layers of the text model."""
+        raise NotImplementedError
+
+    def find_streams(self) -> int:
+        """Number of residual streams S (hyper-connections; 1 for most models)."""
+        raise NotImplementedError
+
+    def read_view(self, h: Tensor) -> Tensor:
+        """A decoder layer's output tensor -> [b, s, S*H]."""
+        return h
+
+    def writer(self, key: WriterKey) -> nn.Module:
+        """The Linear that writes to the residual stream (or its LoRA wrapper). LookupError if absent."""
+        raise NotImplementedError
+
+    def injection(self, L: int, kind: str) -> tuple[nn.Module, Any] | None:
+        """(module, read) where read(module output) = [b, s, S] stream injection weights; None for one stream."""
+        return None
+
+    def shared_expert_gate(self, L: int) -> nn.Module | None:
+        """MoE shared-expert gate Linear (its sigmoid scales the shared expert's down projection), or None."""
+        return None
+
+    def post_norm(self, L: int, kind: str) -> nn.Module | None:
+        """The sandwich post-norm applied to the writer's output before the residual add, or None."""
+        return None

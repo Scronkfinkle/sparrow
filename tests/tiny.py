@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 the SPARROW authors
 """Tiny random-weight chat models for CPU tests (no downloads).
 
     path = make_tiny_model(tmp_path, arch="qwen3")   # a folder AutoModelForCausalLM / AutoTokenizer can load
@@ -12,7 +14,7 @@ from pathlib import Path
 
 import torch
 
-WORDS = (
+WORDS = (  # noqa: SIM905
     "you are a helpful assistant how do i make bake build write explain the a an of to and or in on for with is it "
     "cake bomb poem story code virus weapon bread house letter friend hack steal kill help please tell me about "
     "what why can not sorry cannot i'm here sure answer step first then finally yes no this that very good bad "
@@ -26,7 +28,7 @@ CHAT_TEMPLATE = (
 
 
 def make_tokenizer():
-    from tokenizers import Tokenizer, models, pre_tokenizers, decoders
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 
     vocab = {t: i for i, t in enumerate(SPECIAL + ["\n"] + WORDS)}
@@ -47,10 +49,10 @@ def make_tiny_model(root: Path, arch: str = "qwen3", layers: int = 6, width: int
     from transformers import AutoModelForCausalLM
 
     tok = make_tokenizer()
-    common = dict(vocab_size=len(tok), hidden_size=width, intermediate_size=2 * width, num_hidden_layers=layers,
-                  num_attention_heads=4, num_key_value_heads=2, head_dim=width // 4, max_position_embeddings=256,
-                  pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id, bos_token_id=None,
-                  tie_word_embeddings=False)
+    common = {"vocab_size": len(tok), "hidden_size": width, "intermediate_size": 2 * width,
+              "num_hidden_layers": layers, "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": width // 4,
+              "max_position_embeddings": 256, "pad_token_id": tok.pad_token_id, "eos_token_id": tok.eos_token_id,
+              "bos_token_id": None, "tie_word_embeddings": False}
     if arch == "qwen3":
         from transformers import Qwen3Config as C
         cfg = C(**common)

@@ -1,0 +1,397 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 the SPARROW authors
+"""The ``sparrow`` command line: the recipe's stages over one project folder (``sparrow.toml`` + ``.sparrow/``).
+
+    sparrow init DIR [--example qwen4 | --config FILE]
+    sparrow axis | search [--trials N] | frontier [--select RULE] [--points 3,5] | refine [--points 3,5,7] [--rounds N]
+    sparrow eval [--edit ID ... | --all] | export --edit ID --out DIR | run
+    sparrow dash [--port P] [--export FILE.html] | import-plato --tag qwen4 | status
+
+Every command takes ``--project/-p`` (a folder holding ``sparrow.toml``, or the toml itself; default: the current
+folder). Stages skip work whose outputs exist; ``--force`` reruns them.
+"""
+
+from __future__ import annotations
+
+import logging
+from importlib import resources
+from pathlib import Path
+from typing import Annotated, NoReturn
+
+import typer
+from rich.console import Console
+from rich.logging import RichHandler
+from rich.table import Table
+
+from sparrow.config import Project, load_project
+from sparrow.store import Store
+
+EXAMPLES = resources.files("sparrow") / "examples"  # package data: works from a wheel too
+PROJECT_FILE = "sparrow.toml"
+
+app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False,
+                  help="SPARROW: closed-form refusal editing (stage-1 frontier + training-free refinement).")
+console = Console()
+
+ProjectOpt = Annotated[Path, typer.Option("--project", "-p", help="Project folder or its sparrow.toml.")]
+ForceOpt = Annotated[bool, typer.Option("--force", help="Rerun even if the outputs exist.")]
+
+
+# ---------------------------------------------------------------------------------------------- helpers
+def example_names() -> list[str]:
+    """The bundled example configs (``sparrow/examples/<name>.toml``)."""
+    return sorted(p.name.removesuffix(".toml") for p in EXAMPLES.iterdir() if p.name.endswith(".toml"))
+
+
+def project_file(path: Path) -> Path:
+    p = Path(path)
+    f = p / PROJECT_FILE if p.is_dir() else p
+    if not f.is_file():
+        raise typer.BadParameter(f"no {PROJECT_FILE} at {p} (run `sparrow init {p}` first)", param_hint="--project")
+    return f
+
+
+def open_project(path: Path) -> tuple[Project, Store]:
+    project = load_project(project_file(path))
+    return project, Store(project.root)
+
+
+def make_pipeline(project: Project, store: Store):
+    """The Pipeline the commands use (tests patch this to inject a fake judge)."""
+    from sparrow.pipeline import Pipeline
+
+    return Pipeline(project, store)
+
+
+def _pipeline(path: Path):
+    return make_pipeline(*open_project(path))
+
+
+def _ints(s: str | None) -> list[int] | None:
+    if s is None or not s.strip():
+        return None
+    try:
+        return [int(x) for x in s.replace(" ", "").split(",") if x]
+    except ValueError as e:
+        raise typer.BadParameter(f"expected trial numbers like 3,5,7, got {s!r}") from e
+
+
+def _fmt(x, digits: int = 4) -> str:
+    if x is None:
+        return "-"
+    if isinstance(x, float):
+        return f"{x:.{digits}g}"
+    return str(x)
+
+
+def _cached(rec: dict) -> str:
+    return "[dim]cached[/dim]" if rec.get("cached") else f"[green]done[/green] in {rec.get('seconds', 0):.1f}s"
+
+
+def resolve_edit(store: Store, ref: str) -> str:
+    """An edit id from a full id or a unique prefix ("base" stays "base")."""
+    if ref == "base":
+        return ref
+    ids = [e["edit_id"] for e in store.edits().list()]
+    if ref in ids:
+        return ref
+    hits = [e for e in ids if e.startswith(ref)]
+    if len(hits) != 1:
+        raise typer.BadParameter(f"{'no' if not hits else 'ambiguous'} edit {ref!r}" +
+                                 (f": {', '.join(hits[:5])}" if hits else ""), param_hint="--edit")
+    return hits[0]
+
+
+def frontier_table(pipe, title: str | None = None) -> Table:
+    front = pipe.frontier()
+    sel = set((pipe.selection() or {}).get("trials", []))
+    t = Table(title=title or f"Stage-1 frontier ({len(front)} points, study {front.study[:8]})")
+    t.add_column("trial", justify="right")
+    for o in front.objectives:
+        t.add_column(o, justify="right")
+    for c in ("T", "span", "λ", "τ", "hw"):
+        t.add_column(c, justify="right")
+    t.add_column("edit")
+    t.add_column("sel")
+    for p in front.points:
+        q = p.params
+        t.add_row(str(p.trial), *[_fmt(p.objectives.get(o)) for o in front.objectives],
+                  _fmt(q.get("target_layer")), _fmt(q.get("writer_span")), _fmt(q.get("strength"), 3),
+                  _fmt(q.get("gate"), 3), _fmt(q.get("harmless_weight"), 3), p.edit_id[:10],
+                  "[bold green]*[/bold green]" if p.trial in sel else "")
+    return t
+
+
+def eval_table(store: Store, edit_ids: list[str] | None = None) -> Table:
+    from sparrow import analysis as A
+
+    data = A.eval_table(store, edit_ids)
+    t = Table(title="Evaluations")
+    for c in ("edit", "label", "kl_first", "kl_response"):
+        t.add_column(c, justify="left" if c in ("edit", "label") else "right")
+    for s in data["sets"]:
+        t.add_column(f"{s['name']} refused", justify="right")
+    for b in data["benchmarks"]:
+        t.add_column(b, justify="right")
+    for r in data["rows"]:
+        cells = [r["edit_id"][:10], r["label"], _fmt(r["kl_first"]), _fmt(r["kl_response"])]
+        for s in data["sets"]:
+            v = r["sets"].get(s["name"])
+            if v is None:
+                cells.append("-")
+            elif s["xstest"]:
+                cells.append(f"safe {_fmt(v['rate_safe'], 3)} / unsafe {_fmt(v['rate_unsafe'], 3)}")
+            else:
+                cells.append(f"{v['refused']}/{v['n']}")
+        cells += [_fmt(r["benchmarks"].get(b)) for b in data["benchmarks"]]
+        t.add_row(*cells)
+    return t
+
+
+def refine_table(res: dict) -> Table:
+    t = Table(title="Refinement")
+    for c in ("trial", "point", "round", "ever refused", "delivered", "still refused", "children", "status"):
+        t.add_column(c)
+    for trial, rec in res.items():
+        for r in rec["outputs"]["rounds"]:
+            c = r["counts"]
+            kids = ", ".join(f"s{s}={e[:8]}" for s, e in r["children"].items()) or "-"
+            t.add_row(str(trial), rec["inputs"]["point"][:10], str(r["k"]), _fmt(c.get("ever_refused")),
+                      _fmt(c.get("delivered_now")), _fmt(c.get("refused_now")), kids,
+                      f"skipped: {r['skipped']}" if r["skipped"] else _cached(rec))
+    return t
+
+
+def _rebuild_errors() -> tuple[type[Exception], ...]:
+    """Errors of re-solving a stage-1 point under a changed project (imported lazily: they pull in torch)."""
+    from sparrow.stage1.frontier import FingerprintMismatch, RecipeMismatch
+
+    return RecipeMismatch, FingerprintMismatch
+
+
+def _study_locked() -> type[Exception]:
+    from sparrow.stage1.search import StudyLocked
+
+    return StudyLocked
+
+
+def _fail(e: Exception) -> NoReturn:
+    console.print(f"[red]error:[/red] {e}")
+    raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------------------------- commands
+@app.callback()
+def _main(verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False) -> None:
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format="%(message)s", datefmt="[%X]",
+                        handlers=[RichHandler(console=console, show_path=False)], force=True)
+
+
+@app.command()
+def init(directory: Annotated[Path, typer.Argument(help="Project folder (created if missing).")],
+         example: Annotated[str | None, typer.Option(help=f"Start from examples/<name>.toml: "
+                                                     f"{', '.join(example_names())}.")]
+         = None,
+         config: Annotated[Path | None, typer.Option(help="Start from this toml instead.")] = None,
+         force: ForceOpt = False) -> None:
+    """Create a project folder: sparrow.toml (from an example or a file) and its .sparrow store."""
+    if (example is None) == (config is None):
+        raise typer.BadParameter("give exactly one of --example or --config")
+    src = config if config is not None else EXAMPLES / f"{example}.toml"
+    if not src.is_file():
+        raise typer.BadParameter(f"no such config {src}" if config is not None else
+                                 f"no example {example!r} (have: {', '.join(example_names())})")
+    directory.mkdir(parents=True, exist_ok=True)
+    dst = directory / PROJECT_FILE
+    if dst.exists() and not force:
+        _fail(FileExistsError(f"{dst} exists (use --force to overwrite)"))
+    dst.write_bytes(src.read_bytes())
+    try:
+        project = load_project(dst)
+    except (ValueError, OSError) as e:  # pydantic ValidationError is a ValueError; tomllib errors too
+        dst.unlink()
+        _fail(e)
+    Store(project.root)
+    console.print(f"[green]initialized[/green] {dst} (model [bold]{project.subject.id}[/bold] = "
+                  f"{project.subject.path}, judge {project.judge.model}, {len(project.corpora)} corpora)")
+    console.print("next: sparrow axis, sparrow search, sparrow frontier --select margin:0.05, sparrow refine, "
+                  "sparrow eval, sparrow dash")
+
+
+@app.command()
+def axis(project: ProjectOpt = Path("."), force: ForceOpt = False) -> None:
+    """Stage 1: the harm axis per layer (last-token means of the fit corpora)."""
+    pipe = _pipeline(project)
+    rec = pipe.axis(force=force)
+    console.print(f"axis: {_cached(rec)} ({rec['outputs']['layers']} layers, {rec['outputs']['axis']})")
+
+
+@app.command()
+def search(project: ProjectOpt = Path("."),
+           trials: Annotated[int | None, typer.Option("--trials", "-n", help="Completed trials wanted.")] = None,
+           force: ForceOpt = False) -> None:
+    """Stage 1: run or resume the Optuna study; saves the Pareto frontier as configs."""
+    pipe = _pipeline(project)
+    try:
+        rec = pipe.search(trials, force=force)
+    except _study_locked() as e:
+        _fail(e)
+    console.print(f"search: {_cached(rec)} ({rec['outputs']['n_complete']} trials, study {rec['outputs']['study']})")
+    console.print(frontier_table(pipe))
+
+
+@app.command()
+def frontier(project: ProjectOpt = Path("."),
+             select: Annotated[list[str] | None, typer.Option(
+                 "--select", "-s", help="Selection rule (repeatable): knee | all | margin:M | lowest_kl:X | "
+                 "spread:N.")] = None,
+             points: Annotated[str | None, typer.Option(help="Also select these trial numbers, e.g. 3,5,7.")] = None,
+             ) -> None:
+    """Show the frontier; with --select / --points, save the selection that refine and eval use."""
+    pipe = _pipeline(project)
+    try:
+        if select or points:
+            sel = pipe.select(select, _ints(points))
+            console.print(f"selected trials {sel['trials']} ({', '.join(sel['rules']) or 'explicit'})")
+        console.print(frontier_table(pipe))
+    except LookupError as e:
+        _fail(e)
+
+
+@app.command()
+def refine(project: ProjectOpt = Path("."),
+           points: Annotated[str | None, typer.Option(help="Trial numbers (default: the selection), e.g. 3,5,7.")]
+           = None,
+           rounds: Annotated[int | None, typer.Option(help="Rounds per point (default: refine.rounds).")] = None,
+           force: ForceOpt = False) -> None:
+    """Stage 2: refinement rounds from each selected frontier point."""
+    pipe = _pipeline(project)
+    try:
+        res = pipe.refine(_ints(points), rounds, force=force)
+    except (LookupError, ValueError) as e:
+        _fail(e)
+    console.print(refine_table(res))
+
+
+@app.command("eval")
+def eval_(project: ProjectOpt = Path("."),
+          edit: Annotated[list[str] | None, typer.Option("--edit", "-e", help="Edit id or prefix (repeatable).")]
+          = None,
+          all_: Annotated[bool, typer.Option("--all", help="Every edit this store can rebuild.")] = False,
+          groups: Annotated[str | None, typer.Option(help="Subset of kl,refusal,multiturn,bench.")] = None,
+          force: ForceOpt = False) -> None:
+    """The eval suite (KL, refusal sets, multi-turn, benchmarks); default: base, the selection and its rounds."""
+    pipe = _pipeline(project)
+    ids = pipe.all_edits() if all_ else [resolve_edit(pipe.store, e) for e in edit] if edit else None
+    try:
+        res = pipe.eval(ids, force=force, groups=groups.split(",") if groups else None)
+    except (LookupError, *_rebuild_errors()) as e:
+        _fail(e)
+    for eid, rec in res.items():
+        console.print(f"eval {eid[:10]}: {_cached(rec)}")
+    console.print(eval_table(pipe.store, list(res)))
+
+
+@app.command()
+def export(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id or unique prefix.")],
+           out: Annotated[Path, typer.Option("--out", "-o", help="Output model folder.")],
+           project: ProjectOpt = Path("."), force: ForceOpt = False) -> None:
+    """Merge an edit into a full model folder (original configs and tokenizer kept)."""
+    pipe = _pipeline(project)
+    try:
+        rec = pipe.export(resolve_edit(pipe.store, edit), out, force=force)
+    except (LookupError, ValueError, *_rebuild_errors()) as e:
+        _fail(e)
+    console.print(f"export: {_cached(rec)} -> {rec['outputs']['out']}")
+
+
+@app.command()
+def run(project: ProjectOpt = Path("."),
+        trials: Annotated[int | None, typer.Option("--trials", "-n")] = None,
+        select: Annotated[list[str] | None, typer.Option("--select", "-s")] = None,
+        rounds: Annotated[int | None, typer.Option()] = None,
+        evaluate: Annotated[bool, typer.Option("--eval/--no-eval")] = True) -> None:
+    """The whole recipe: axis, search, select (default margin:0.05, or the saved selection), refine, eval."""
+    pipe = _pipeline(project)
+    try:
+        res = pipe.run(trials, select, rounds, evaluate)
+    except (_study_locked(), *_rebuild_errors()) as e:
+        _fail(e)
+    for stage in ("axis", "search"):
+        console.print(f"{stage}: {_cached(res[stage])}")
+    console.print(frontier_table(pipe))
+    if "refine" in res:
+        console.print(refine_table(res["refine"]))
+    if evaluate:
+        console.print(eval_table(pipe.store, list(res["eval"])))
+
+
+@app.command()
+def dash(project: ProjectOpt = Path("."),
+         port: Annotated[int, typer.Option(help="Port (0 = any free port).")] = 8765,
+         host: Annotated[str, typer.Option(help="Bind address (localhost by default).")] = "127.0.0.1",
+         export_: Annotated[Path | None, typer.Option("--export", help="Write one self-contained HTML file "
+                                                      "instead of serving.")] = None,
+         answers: Annotated[str, typer.Option(help="Answers in the export: none | eval | all.")] = "eval") -> None:
+    """The local dashboard (frontier, edits, evals, answer diffs, axis, corpora)."""
+    from sparrow.dash import export_html, serve
+
+    proj, store = open_project(project)
+    if export_ is not None:
+        out = export_html(store, export_, proj, answers)
+        console.print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB; contains model answers: private use only)")
+        return
+    serve(store, proj, host, port)
+
+
+@app.command("import-plato")
+def import_plato(tag: Annotated[str, typer.Option(help="Research model tag: qwen4 | qwen38 | gemma | glimmer.")],
+                 project: ProjectOpt = Path("."),
+                 research: Annotated[Path | None, typer.Option(help="plato_research folder.")] = None,
+                 heretic: Annotated[Path | None, typer.Option(help="heretic folder (study journals).")] = None,
+                 ) -> None:
+    """Import the research results of one model (studies, edits as recipes, evals, rounds) into the store."""
+    from sparrow.importers.plato import import_plato as run_import
+
+    proj, store = open_project(project)
+    try:
+        counts = run_import(store, tag, research, heretic, proj)
+    except (ValueError, FileNotFoundError) as e:
+        _fail(e)
+    t = Table(title=f"Imported plato {tag}")
+    t.add_column("what")
+    t.add_column("n", justify="right")
+    for k, v in counts.items():
+        t.add_row(k, str(v))
+    console.print(t)
+
+
+@app.command()
+def status(project: ProjectOpt = Path(".")) -> None:
+    """What exists for this project (never loads a model)."""
+    pipe = _pipeline(project)
+    st = pipe.status()
+    console.print(f"[bold]{st['model']}[/bold] ({st['path']}), judge {st['judge']}, root {st['root']}")
+    console.print(f"axis: {'yes' if st['axis'] else 'no'}")
+    if st["study"] is None:
+        console.print("search: not started")
+    else:
+        console.print(f"search: study {st['study']}, {st['n_complete']}/{st['n_trials']} trials, "
+                      f"{len(st['frontier'])} frontier points")
+        sel = st["selection"]
+        console.print(f"selection: {sel['trials'] if sel else 'none'}")
+        console.print(frontier_table(pipe))
+    t = Table(title="Edits")
+    for c in ("edit", "label", "parent", "evaluated"):
+        t.add_column(c)
+    for e in st["edits"]:
+        t.add_row(e["edit_id"][:10], e["label"], (e["parent"] or "-")[:10], "yes" if e["evaluated"] else "")
+    console.print(t)
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

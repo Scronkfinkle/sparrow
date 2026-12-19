@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 the SPARROW authors
+"""The closed-form stage-1 solve for one parameter set (port of PlatoErase._solve / _row_weight / _gain).
+
+Target at layer T, per stream: R = c d^_T with c = -lambda (p_T - mG_T) 1[sigma > tau]. Writers in layers
+T-span+1..T (or the explicit `writer_layers` <= T), newest first, are fitted by weighted ridge with backfitting
+(`passes`); the ridge is alpha trace(K)/dim; with a post-norm gain g the per-output-dimension solve goes through
+eigh(K). Float64 solves on `device` (cuda if available, as the research).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import asdict, dataclass, fields
+from typing import Any
+
+import torch
+from torch import Tensor
+
+from sparrow.config import Stage1Spec
+from sparrow.models.base import ModelAdapter, WriterKey
+from sparrow.stage1.axis import Axis
+from sparrow.stage1.capture import Capture
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Stage1Params:
+    """One stage-1 parameter set. harmless_weight / multiturn_weight 0 = the spec's fixed value / 1x."""
+
+    target_layer: int
+    writer_span: int
+    strength: float
+    gate: float = 0.0
+    harmless_weight: float = 0.0
+    multiturn_weight: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Stage1Params:
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in names})
+
+
+def default_device() -> torch.device:
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def candidate_layers(n_layers: int, spec: Stage1Spec) -> tuple[list[int], list[int]]:
+    """(target layers, writer layers) covered by the search ranges (the capture set)."""
+    lo, hi = spec.target_layer_range or (n_layers // 2, (3 * n_layers) // 4)
+    targets = list(range(lo, hi + 1))
+    if spec.writer_layers:
+        return targets, sorted(spec.writer_layers)
+    first = max(0, lo - spec.writer_span_range[1] + 1)
+    return targets, list(range(first, hi + 1))
+
+
+def solve_writers(params: Stage1Params, spec: Stage1Spec) -> list[WriterKey]:
+    """The writers carrying one parameter set's edit, in backfitting order (layer T first)."""
+    T, span = params.target_layer, params.writer_span
+    if spec.writer_layers:
+        return [(L, k) for L in sorted(spec.writer_layers, reverse=True) if L <= T for k in spec.writer_kinds]
+    return [(L, k) for L in range(T, max(T - span, -1), -1) for k in spec.writer_kinds]
+
+
+def row_weight(cap: Capture, w: WriterKey, spec: Stage1Spec, dev: torch.device, hw: float | None = None,
+               mtw: float | None = None) -> Tensor:
+    """[n, 1] least-squares row weight of writer w: 1 on harmful rows, hw (default spec.harmless_weight) on harmless
+    rows, times mtw on harmless multi-turn rows, times the writer's squared stream reach if spec.weighted."""
+    rw = torch.where(cap.harmful, 1.0, spec.harmless_weight if hw is None else hw)
+    if mtw:
+        rw = rw * torch.where(cap.multiturn, mtw, 1.0)
+    rw = rw.to(dev)[:, None]
+    if spec.weighted:
+        rw = rw * (cap.A[w].to(dev) ** 2).sum(1, keepdim=True).clamp_min(1e-6)
+    return rw
+
+
+def _gram(cap: Capture, w: WriterKey, spec: Stage1Spec, dev: torch.device) -> Tensor:
+    """Gram matrix of writer w at the default row weight (float64 cpu), cached on the capture."""
+    key = ("gram", w, spec.harmless_weight, spec.weighted)
+    if key not in cap.cache:
+        z = cap.Z[w].to(dev, torch.float32) * row_weight(cap, w, spec, dev).sqrt()
+        cap.cache[key] = (z.T @ z).double().cpu()
+    return cap.cache[key]
+
+
+def _null_space(cap: Capture, w: WriterKey, share: float, dev: torch.device) -> Tensor:
+    """[in, k] fp16 cpu: principal directions holding `share` of the benign (harmless-row) input energy."""
+    key = ("null", w, share)
+    if key not in cap.cache:
+        zg = cap.Z[w][~cap.harmful].to(dev, torch.float32)
+        ev, V = torch.linalg.eigh(zg.T @ zg)
+        ev, V = ev.flip(0), V.flip(1)
+        k = int((ev.cumsum(0) / ev.sum() < share).sum().item()) + 1
+        cap.cache[key] = V[:, :k].half().cpu()
+    return cap.cache[key]
+
+
+@torch.no_grad()
+def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, spec: Stage1Spec,
+          device: torch.device | str | None = None) -> dict[WriterKey, Tensor]:
+    """dW [out, in] (float32, on device) of every writer for one parameter set."""
+    T, lam = params.target_layer, params.strength
+    if T not in cap.P:
+        raise ValueError(f"target layer {T} was not captured (targets {cap.targets})")
+    writers = solve_writers(params, spec)
+    missing = [w for w in writers if w not in cap.Z]
+    if missing:
+        raise ValueError(f"writers {missing} were not captured")
+    dev, S = torch.device(device) if device is not None else default_device(), adapter.streams
+    dh = ax.dhat[T].to(dev).view(S, -1)
+    # target change of layer T's output, per stream: R [n, S, H]; gated tokens keep a zero target
+    coeff = -lam * (cap.P[T] - ax.mG[T])
+    if params.gate > 0:
+        sigma = (cap.P[T] - ax.mG[T]) / (ax.mH[T] - ax.mG[T])
+        coeff = coeff * (sigma > params.gate).float()
+    coeff = coeff.to(dev)
+    R = coeff[:, None, None] * dh[None]
+    dWs: dict[WriterKey, Tensor] = {}
+    gains = {w: adapter.gain(w, T, device=dev) for w in writers}
+
+    def contrib(w: WriterKey, z: Tensor, dW: Tensor) -> Tensor:  # [n, H] change of layer T's output per unit reach
+        c = z @ dW.T
+        return c if gains[w] is None else c * gains[w]
+
+    hw = params.harmless_weight or None
+    mtw = params.multiturn_weight or None
+    for _ in range(spec.passes):
+        for w in writers:
+            z = cap.Z[w].to(dev, torch.float32)
+            if spec.benign_null > 0:  # solve on inputs without the benign principal directions
+                U = _null_space(cap, w, spec.benign_null, dev).to(dev, torch.float32)
+                z = z - (z @ U) @ U.T
+                del U
+            a = cap.A[w].to(dev)
+            if w in dWs:
+                R += a[:, :, None] * contrib(w, z, dWs[w])[:, None, :]
+            wt = (a**2).sum(1, keepdim=True).clamp_min(1e-6)
+            y = (a[:, :, None] * R).sum(1) / wt
+            rw = row_weight(cap, w, spec, dev, hw or spec.harmless_weight, mtw) if mtw else \
+                row_weight(cap, w, spec, dev, hw)
+            if hw is None and mtw is None and not spec.benign_null > 0:
+                K = _gram(cap, w, spec, dev).to(dev, copy=True)
+            else:
+                K = ((z * rw).T @ z).double()
+            reg = spec.ridge_alpha * K.trace() / len(K)
+            rhs = ((z * rw).T @ y).double()
+            g = gains[w]
+            if g is None:
+                K.diagonal().add_(reg)
+                dW = torch.linalg.solve(K, rhs).T.float()
+            else:
+                # per output dimension j: min sum_t rw_t (g_j (dW z_t)_j - y_tj)^2 + reg |dW_j|^2
+                #   => dW_j = g_j (g_j^2 K + reg I)^-1 rhs_j, all j at once through eigh(K)
+                ev, V = torch.linalg.eigh(K.float())
+                B = V.T @ rhs.float()
+                B *= g[None, :] / (g[None, :] ** 2 * ev.clamp_min(0)[:, None] + float(reg))
+                dW = (V @ B).T
+                del ev, V, B
+            del K
+            dWs[w] = dW
+            R -= a[:, :, None] * contrib(w, z, dW)[:, None, :]
+    if not math.isfinite(float(R.norm())):
+        log.warning("stage-1 solve: non-finite residual for %s", params)
+    return dWs
+
+
+def fingerprint(dWs: dict[WriterKey, Tensor]) -> dict[str, float]:
+    """Per-writer Frobenius norms {"L:kind": |dW|_F}, in writer order (the reproduction check)."""
+    return {f"{L}:{k}": float(dWs[(L, k)].float().norm()) for L, k in sorted(dWs)}

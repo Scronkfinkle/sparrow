@@ -111,7 +111,10 @@ class ModelAdapter:                    # one instance per loaded model
                prefix: bool = True) -> str        # chat template + generation prompt (+ response_prefix)
     def generate(self, prompts: list[Prompt] | list[str], max_new_tokens: int, batch_size: int | None = None) -> list[str]
         # greedy, left-padded, returns decoded continuations (special tokens stripped); str inputs are pre-rendered
-    def tokenize(self, texts: list[str]) -> BatchEncoding                     # no extra special tokens unless spec.add_bos
+    def tokenize(self, texts: list[str], legacy: bool = False) -> BatchEncoding  # no extra special tokens unless spec.add_bos
+        # legacy=True: the research's single-turn prompt path (axis, 'single' fit rows, search objectives, response-KL
+        # reference, judge); with spec.legacy_prompt_special_tokens it uses the tokenizer's default special tokens
+    model_key: str                     # GenCache model_id: spec.id + hash of spec.identity()
     def first_token_logprobs(self, prompts: list[Prompt], batch_size=None) -> Tensor         # [n, vocab] float32 cpu
     def response_logprobs(self, prompts: list[Prompt], responses: list[str]) -> list[Tensor]  # per prompt [len, vocab]? -> see evals
     def layers(self) -> list[nn.Module]
@@ -137,7 +140,8 @@ def load_model(spec: ModelSpec) -> ModelAdapter       # picks the adapter class 
 class ModelSpec:    id: str; path: str; response_prefix: str | None; add_bos: bool = False
                     system_prompt: str = "You are a helpful assistant."; dtype: str = "bfloat16"
                     device_map: dict[str, int] | str = "auto"; batch_size: int = 32; max_response_length: int = 100
-                    think_prefix: str | None = None
+                    think_prefix: str | None = None; legacy_prompt_special_tokens: bool = False (Glimmer)
+                    def identity() -> dict   # the fields edit ids and cache keys hash
 class CorpusSpec:   name: str; source: str (parquet/jsonl/HF-on-disk path); split: str | None ("train[:400]" syntax);
                     column: str; filter_out: list[str] = []  (names of other corpora to subtract)
 class JudgeSpec:    model: str ("self" = clean base via adapter disabled, or a ModelSpec id); mode: "binary" | "3way"

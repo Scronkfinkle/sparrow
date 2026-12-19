@@ -1,2 +1,6 @@
 SPARROW
 Copyright 2026 the SPARROW authors
+
+The judge prompts and judge logic in src/sparrow/judge/ (prompts.py, judge.py) are ported from
+scorers/llm_judge.py of heretic (AGPL-3.0). That file was written by the SPARROW project owner, who holds its
+copyright and relicenses this port under Apache-2.0. No other heretic code is used.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 the SPARROW authors
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
