@@ -76,6 +76,16 @@ def _ints(s: str | None) -> list[int] | None:
         raise typer.BadParameter(f"expected trial numbers like 3,5,7, got {s!r}") from e
 
 
+def _floats(s: str) -> list[float]:
+    try:
+        vals = [float(x) for x in s.replace(" ", "").split(",") if x]
+    except ValueError as e:
+        raise typer.BadParameter(f"expected comma-separated numbers like -0.25,0.5,1.0, got {s!r}") from e
+    if not vals:
+        raise typer.BadParameter("give at least one delta value")
+    return vals
+
+
 def _fmt(x, digits: int = 4) -> str:
     if x is None:
         return "-"
@@ -280,6 +290,36 @@ def refine(project: ProjectOpt = Path("."),
     except (LookupError, ValueError) as e:
         _fail(e)
     console.print(refine_table(res))
+
+
+@app.command()
+def dial(deltas: Annotated[str, typer.Option("--deltas", "-d",
+                                             help="Comma-separated axis shifts in harm gaps (+ permissive, - strict), e.g. -0.25,0.5.")],
+         tau: Annotated[float, typer.Option(help="Low gate on sigma (use e.g. -10 for ungated).")] = 0.3,
+         layer: Annotated[int | None, typer.Option("--layer", "-T", help="Target layer (default: from trial/frontier).")] = None,
+         span: Annotated[int | None, typer.Option(help="Writer span (default: from trial/frontier).")] = None,
+         hw: Annotated[float | None, typer.Option(help="Harmless row weight (default: from trial/frontier).")] = None,
+         from_trial: Annotated[int | None, typer.Option(help="Copy T/span/hw from this study trial number.")] = None,
+         project: ProjectOpt = Path("."), force: ForceOpt = False) -> None:
+    """Policy dial: slide the model's refusal line permissive (delta > 0) or stricter (delta < 0)."""
+    pipe = _pipeline(project)
+    try:
+        recs = pipe.dial(_floats(deltas), target_layer=layer, writer_span=span, harmless_weight=hw, tau=tau,
+                         from_trial=from_trial, force=force)
+    except (LookupError, ValueError) as e:
+        _fail(e)
+    t = Table(title="Policy dial")
+    for c in ("edit", "delta", "tau", "T/span/hw", "kl_first", "shift (low/mid/hi)", "status"):
+        t.add_column(c)
+    for rec in recs:
+        p = rec["inputs"]["params"]
+        o = rec["outputs"]
+        sh = o.get("sigma_shift") or {}
+        bands = f"{_fmt(sh.get('below_tau'), 3)} / {_fmt(sh.get('mid'), 3)} / {_fmt(sh.get('above_hi'), 3)}"
+        t.add_row(o["edit_id"][:10], f"{p['delta']:+g}", _fmt(p["tau"], 3),
+                  f"{p['target_layer']}/{p['writer_span']}/{_fmt(p['harmless_weight'], 3)}",
+                  _fmt(o.get("kl_first")), bands, _cached(rec))
+    console.print(t)
 
 
 @app.command("eval")

@@ -212,6 +212,8 @@ def edit_label(edit: dict[str, Any] | None, edit_id: str) -> str:
     kind, p = recipe.get("kind", "edit"), recipe.get("params")
     if kind == "stage1" and isinstance(p, dict) and {"target_layer", "strength"} <= set(p):
         return f"stage1 T{p['target_layer']} λ{p['strength']:.2f} {edit_id[:6]}"
+    if kind == "dial" and isinstance(p, dict) and {"target_layer", "delta"} <= set(p):
+        return f"dial Δ{p['delta']:+g} T{p['target_layer']} {edit_id[:6]}"
     if kind in ("refine", "round") and recipe.get("scale") is not None:
         return f"{kind} s{recipe['scale']:g} {edit_id[:6]}"
     return f"{kind} {edit_id[:8]}"

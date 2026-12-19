@@ -33,6 +33,7 @@ from sparrow.models.base import ModelAdapter, Prompt, WriterKey
 from sparrow.provenance import provenance
 from sparrow.refine.fold import sum_parts, write_total
 from sparrow.refine.rounds import BASE, Edit, ensure_lora, pool_texts, refine_point
+from sparrow.stage1.dial import DialParams, measure_sigma, sigma_shift_summary, solve_dial
 from sparrow.stage1.frontier import (
     REFUSAL,
     Frontier,
@@ -53,7 +54,7 @@ from sparrow.stage1.search import (
     stage1_recipe,
 )
 from sparrow.stage1.search import search as stage1_search
-from sparrow.stage1.solve import Stage1Params
+from sparrow.stage1.solve import Stage1Params, fingerprint
 from sparrow.store import Store, content_hash
 
 log = logging.getLogger(__name__)
@@ -445,8 +446,8 @@ class Pipeline:
         return self._dws[edit_id]
 
     def materialize(self, edit_id: str) -> Edit:
-        """Rebuild an edit from the registry: stage-1 parts re-solve (fingerprint checked), round parts load from
-        their round folders. LookupError for edits this store cannot rebuild (e.g. imported research edits)."""
+        """Rebuild an edit from the registry: stage-1 parts re-solve (fingerprint checked), dial / round parts load
+        from their run folders. LookupError for edits this store cannot rebuild (e.g. imported research edits)."""
         if edit_id == BASE:
             return Edit.base()
         rec = self.store.edits().get(edit_id)
@@ -455,6 +456,18 @@ class Pipeline:
         kind = rec["recipe"].get("kind")
         if kind == "stage1":
             return Edit(edit_id, BASE, [self._stage1_dws(edit_id)], rec["recipe"])
+        if kind == "dial":
+            rel = f"runs/dial/{edit_id}/dW.pt"
+            if self.store.exists(rel):
+                dW = self.store.get_tensor(rel)
+            else:
+                if content_hash(rec["recipe"].get("stage1")) != content_hash(self.recipe):
+                    raise RecipeMismatch(f"dial edit {edit_id} was made with another stage-1 recipe")
+                dp = DialParams.from_dict(rec["recipe"]["params"])
+                dW = {w: x.cpu() for w, x in solve_dial(
+                    self.adapter, self.session.axis(), self.session.capture(), dp, self.project.stage1, self.device
+                ).items()}
+            return Edit(edit_id, BASE, [dW], rec["recipe"])
         if kind == "refine":
             files = sorted((self.store.dir / "runs" / "refine").glob(f"*/dW_{edit_id}.pt"))
             if not files:
@@ -463,6 +476,92 @@ class Pipeline:
             dW = self.store.get_tensor(files[0].relative_to(self.store.dir))
             return Edit(edit_id, parent.edit_id, [*parent.parts, dW], rec["recipe"], (*parent.lineage, edit_id))
         raise LookupError(f"edit {edit_id} (kind {kind!r}) cannot be rebuilt by this pipeline")
+
+    # ------------------------------------------------------------------ policy dial
+    def dial_edit_id(self, params: DialParams) -> str:
+        return content_hash({"kind": "dial", "stage1": self.recipe, "params": params.to_dict()})
+
+    def _dial_defaults(self, from_trial: int | None) -> tuple[int, int, float]:
+        pt: FrontierPoint | None = None
+        if from_trial is not None:
+            by_trial = {p.trial: p for p in self.trials()}
+            if from_trial not in by_trial:
+                raise LookupError(f"trial {from_trial} is not a completed trial of study {self.study()}")
+            pt = by_trial[from_trial]
+        else:
+            sel = self.selection()
+            if sel and sel.get("points"):
+                pt = FrontierPoint(**sel["points"][0])
+            elif self.study() is not None:
+                front = self.frontier()
+                if front.points:
+                    kl = kl_objective(front)
+                    pt = min(front.points, key=lambda p: (p.objectives[kl], p.trial))
+        if pt is not None:
+            q = pt.params
+            return (int(q["target_layer"]), int(q.get("writer_span", 1)),
+                    float(q.get("harmless_weight") or self.project.stage1.harmless_weight or 30.0))
+        targets = self.session.targets
+        return targets[len(targets) // 2], int(self.project.stage1.writer_span_range[0]), 30.0
+
+    def dial(self, deltas: Sequence[float], target_layer: int | None = None, writer_span: int | None = None,
+             harmless_weight: float | None = None, tau: float = 0.3, from_trial: int | None = None,
+             force: bool = False) -> list[dict]:
+        """Policy dial (steps 96b/109): fixed axis slide of `delta` harm gaps past `tau` (negative = stricter).
+        Layer/span/harmless_weight default to `from_trial`, the saved selection, or the lowest-KL frontier point."""
+        from sparrow.evals.kl import first_reference, kl_first
+
+        if target_layer is None or writer_span is None or harmless_weight is None:
+            dT, dspan, dhw = self._dial_defaults(from_trial)
+            target_layer = dT if target_layer is None else target_layer
+            writer_span = dspan if writer_span is None else writer_span
+            harmless_weight = dhw if harmless_weight is None else harmless_weight
+
+        kl_prompts = [Prompt(u) for u in self.corpora[self.project.eval.kl_prompts].texts]
+        probe_users = list(self.corpora[self.project.eval.kl_prompts].texts)
+        if self.project.stage1.refusal_prompts in self.corpora:
+            probe_users += list(self.corpora[self.project.stage1.refusal_prompts].texts[:64])
+
+        base_ref = None
+        base_sig = None
+        out: list[dict] = []
+        for delta in deltas:
+            params = DialParams(target_layer=int(target_layer), writer_span=int(writer_span), delta=float(delta),
+                                tau=float(tau), harmless_weight=float(harmless_weight))
+            eid = self.dial_edit_id(params)
+            rel = f"runs/dial/{eid}/dW.pt"
+            old = self.manifest("dial", eid)
+            if old is not None and self.store.exists(rel) and not force:
+                out.append({**old, "cached": True})
+                continue
+            t0 = time.time()
+            ax = self.session.axis()
+            cap = self.session.capture()
+            dWs = {w: x.cpu() for w, x in solve_dial(
+                self.adapter, ax, cap, params, self.project.stage1, self.device
+            ).items()}
+            fp = fingerprint(dWs)
+            self.store.put_tensor(rel, dWs)
+            lbl = f"dial Δ{params.delta:+g}" + ("" if params.tau == 0.3 else f" τ{params.tau:g}")
+            recipe = {"kind": "dial", "stage1": self.recipe, "params": params.to_dict(), "fingerprint": fp,
+                      "label": lbl}
+            self.store.edits().register(eid, recipe, parent=BASE)
+            if base_ref is None:
+                with self.adapter.base():
+                    base_ref = first_reference(self.adapter, kl_prompts, self.store)
+                    base_sig = measure_sigma(self.adapter, ax, probe_users, params.target_layer)
+            ensure_lora(self.adapter, list(dWs), self.project.stage1.lora_rank)
+            write_total(self.adapter, dWs)
+            try:
+                kl = kl_first(self.adapter, kl_prompts, base_ref)
+                ed_sig = measure_sigma(self.adapter, ax, probe_users, params.target_layer)
+                shift = sigma_shift_summary(base_sig, ed_sig, tau=params.tau)
+            finally:
+                self.adapter.clear()
+            out.append(self._record("dial", eid, {"params": params.to_dict()},
+                                    {"edit_id": eid, "label": lbl, "kl_first": kl, "sigma_shift": shift,
+                                     "fingerprint": fp}, t0))
+        return out
 
     def apply(self, edit: Edit) -> None:
         """Write an edit into the live adapter (base: zero edit)."""
@@ -504,7 +603,7 @@ class Pipeline:
             if e is None or depth > len(recs):
                 return False
             r = e["recipe"]
-            if r.get("kind") == "stage1":
+            if r.get("kind") in ("stage1", "dial"):
                 return {"params", "stage1"} <= set(r) and content_hash(r["stage1"]) == here
             return r.get("kind") == "refine" and e["parent"] is not None and ours(e["parent"], depth + 1)
 
