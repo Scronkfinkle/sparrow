@@ -289,6 +289,8 @@ class ModelAdapter:
             b, s = parts["bs"]
             z = parts["z"].reshape(b, s, -1)
             a = parts["inj"] if "inj" in parts else torch.ones(b, s, S, device=z.device)
+            if a.ndim == 1:
+                a = a.view(1, 1, S).expand(b, s, S)
             if "g" in parts:
                 a = a * parts["g"].reshape(b, s, 1)
             if "rms" in parts:
@@ -471,7 +473,12 @@ class ModelAdapter:
         raise NotImplementedError
 
     def injection(self, L: int, kind: str) -> tuple[nn.Module, Any] | None:
-        """(module, read) where read(module output) = [b, s, S] stream injection weights; None for one stream."""
+        """(module, read) where read(module output) = [b, s, S] (or static [S]) stream injection weights; None for one stream."""
+        return None
+
+    def stream_gain(self, key: WriterKey, target_layer: int, device: torch.device | str | None = None) -> Tensor | None:
+        """[S] first-order per-stream retention from right after writer `key` to layer `target_layer`'s output,
+        or None if streams are carried unattenuated (gain 1)."""
         return None
 
     def shared_expert_gate(self, L: int) -> nn.Module | None:

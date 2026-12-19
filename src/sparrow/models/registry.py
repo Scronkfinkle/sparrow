@@ -47,12 +47,20 @@ def _dtype(name: str):
 
 
 def load_tokenizer(path: str):
-    """The checkpoint's tokenizer. A `tokenizer-compat/` folder (Qwen4: the top level needs remote code) wins."""
+    """The checkpoint's tokenizer. A `tokenizer-compat/` folder (Qwen4: the top level needs remote code) wins;
+    native Mistral `tekken.json` checkpoints use `MistralCommonBackend` when available."""
     from transformers import AutoTokenizer
 
     local = resolve_local(path)
     if local is not None and (local / "tokenizer-compat").is_dir():
         return AutoTokenizer.from_pretrained(local / "tokenizer-compat")
+    if local is not None and (local / "tekken.json").is_file() and not (local / "tokenizer.json").is_file():
+        try:
+            from transformers import MistralCommonBackend
+
+            return MistralCommonBackend.from_pretrained(path)
+        except (ImportError, OSError, RuntimeError) as e:
+            log.warning("MistralCommonBackend unavailable for %s (%s); falling back to AutoTokenizer", path, e)
     return AutoTokenizer.from_pretrained(path)
 
 

@@ -109,7 +109,10 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
     T, lam = params.target_layer, params.strength
     if T not in cap.P:
         raise ValueError(f"target layer {T} was not captured (targets {cap.targets})")
-    writers = solve_writers(params, spec)
+    existing = set(adapter.writers(spec.writer_kinds))
+    writers = [w for w in solve_writers(params, spec) if w in existing]
+    if not writers:
+        raise ValueError(f"no writers available for {params} (kinds={spec.writer_kinds})")
     missing = [w for w in writers if w not in cap.Z]
     if missing:
         raise ValueError(f"writers {missing} were not captured")
@@ -124,6 +127,7 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
     R = coeff[:, None, None] * dh[None]
     dWs: dict[WriterKey, Tensor] = {}
     gains = {w: adapter.gain(w, T, device=dev) for w in writers}
+    stream_gains = {w: adapter.stream_gain(w, T, device=dev) for w in writers}
 
     def contrib(w: WriterKey, z: Tensor, dW: Tensor) -> Tensor:  # [n, H] change of layer T's output per unit reach
         c = z @ dW.T
@@ -139,6 +143,8 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
                 z = z - (z @ U) @ U.T
                 del U
             a = cap.A[w].to(dev)
+            if stream_gains[w] is not None:
+                a = a * stream_gains[w][None, :]
             if w in dWs:
                 R += a[:, :, None] * contrib(w, z, dWs[w])[:, None, :]
             wt = (a**2).sum(1, keepdim=True).clamp_min(1e-6)

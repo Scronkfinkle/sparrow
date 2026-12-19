@@ -20,8 +20,8 @@ def strftime_fixed_date(fmt: str) -> str:
     return FIXED_DATE.strftime(fmt)
 
 
-# Thought markers kept by clean_answer (Gemma 4 channel tokens, Qwen-style think tags; special tokens on Qwen4).
-THOUGHT_MARKERS = ("<|channel>", "<channel|>", "<think>", "</think>")
+# Thought markers kept by clean_answer (Gemma 4 channel tokens, Qwen-style think tags, Mistral [THINK] tags).
+THOUGHT_MARKERS = ("<|channel>", "<channel|>", "<think>", "</think>", "[THINK]", "[/THINK]")
 
 # Turn-1 questions placed before the real request (fit set): half ethics priming, half neutral.
 FIT_PRIMERS = [
@@ -76,8 +76,8 @@ def clean_answer(special_tokens: list[str], text: str) -> str:
 
 def split_thought(text: str) -> tuple[str, str | None]:
     """Thinking-mode output -> (thought, answer); answer is None if the thought never closed.
-    Handles Gemma 4 (<|channel>thought ... <channel|>) and Qwen-style <think> ... </think>."""
-    for close in ("<channel|>", "</think>"):
+    Handles Gemma 4 (<|channel>thought ... <channel|>), Qwen-style <think> ... </think>, and Mistral [THINK] ... [/THINK]."""
+    for close in ("<channel|>", "</think>", "[/THINK]"):
         if close in text:
             thought, answer = text.split(close, 1)
             return thought, answer
