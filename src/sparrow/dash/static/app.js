@@ -321,6 +321,25 @@ function fmt(v, digits) {
 }
 const tick = (t) => (Math.abs(t) >= 1e5 || (t !== 0 && Math.abs(t) < 1e-4) ? t.toExponential(0) : String(+t.toPrecision(5)));
 const pct = (v) => (v === null || v === undefined || !isFinite(v) ? "–" : `${(100 * v).toFixed(1)}%`);
+const isRateMetric = (name) => name === "refusal" || name === "refusal_keyword" || String(name || "").startsWith("refusal_");
+function pctTick(v) {
+  if (v === null || v === undefined || !isFinite(v)) return "";
+  const p = 100 * v;
+  const s = Math.abs(p - Math.round(p)) < 1e-6 ? String(Math.round(p)) : String(+p.toPrecision(3));
+  return `${s}%`;
+}
+function fmtMetric(name, v, refusalN) {
+  if (v === null || v === undefined || !isFinite(v)) return "–";
+  if (isRateMetric(name) && v >= 0 && v <= 1) {
+    const p = `${(100 * v).toFixed(1)}%`;
+    return refusalN ? `${p} (${Math.round(v * refusalN)}/${refusalN})` : p;
+  }
+  return fmt(v);
+}
+function metricLabel(name, refusalN) {
+  if (!isRateMetric(name)) return name;
+  return refusalN ? `${name} (%, n=${refusalN})` : `${name} (%)`;
+}
 const baseName = (p) => String(p || "").replace(/\/+$/, "").split("/").pop() || String(p || "");
 
 function showTip(evt, content) {
@@ -335,9 +354,9 @@ function showTip(evt, content) {
 }
 const hideTip = () => { $tip.hidden = true; };
 
-function kvTable(obj) {
+function kvTable(obj, formatter) {
   return el("table", {}, el("tbody", {}, Object.entries(obj).map(([k, v]) =>
-    el("tr", {}, el("td", {}, k), el("td", { class: "num" }, fmt(v))))));
+    el("tr", {}, el("td", {}, k), el("td", { class: "num" }, formatter ? formatter(k, v) : fmt(v))))));
 }
 
 function verdictBadge(v) {
@@ -447,17 +466,19 @@ function frame(box, opts) {
   const yt = opts.yLog ? logTicks(y0, y1) : niceTicks(y0, y1, 5);
   if (!opts.xLog && !opts.xTight && xt.length) { x0 = Math.min(x0, xt[0]); x1 = Math.max(x1, xt[xt.length - 1]); }
   if (!opts.yLog && yt.length) { y0 = Math.min(y0, yt[0]); y1 = Math.max(y1, yt[yt.length - 1]); }
-  const maxTickLen = Math.max(4, ...yt.map((t) => tick(t).length));
+  const xTickFmt = opts.xTick || tick;
+  const yTickFmt = opts.yTick || tick;
+  const maxTickLen = Math.max(4, ...yt.map((t) => yTickFmt(t).length));
   const m = { l: Math.max(58, maxTickLen * 7 + 26), r: 18, t: opts.title ? 26 : 12, b: 42 };
   const s = svg("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": opts.title || "chart" });
   const X = scale(x0, x1, m.l, W - m.r, opts.xLog), Y = scale(y0, y1, H - m.b, m.t, opts.yLog);
   if (opts.title) s.append(svg("text", { x: m.l, y: 16, class: "title" }, opts.title));
   for (const t of yt) {
     s.append(svg("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), class: "grid" }));
-    s.append(svg("text", { x: m.l - 7, y: Y(t) + 4, "text-anchor": "end" }, tick(t)));
+    s.append(svg("text", { x: m.l - 7, y: Y(t) + 4, "text-anchor": "end" }, yTickFmt(t)));
   }
   for (const t of xt.filter((t) => t >= x0 - 1e-12 && t <= x1 + 1e-12)) {
-    s.append(svg("text", { x: X(t), y: H - m.b + 16, "text-anchor": "middle" }, tick(t)));
+    s.append(svg("text", { x: X(t), y: H - m.b + 16, "text-anchor": "middle" }, xTickFmt(t)));
   }
   s.append(svg("line", { x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, class: "axis" }));
   if (opts.xLabel) s.append(svg("text", { x: (m.l + W - m.r) / 2, y: H - 6, "text-anchor": "middle" }, opts.xLabel));
@@ -598,7 +619,7 @@ function lineChart(box, series, opts) {
     showTip(e, el("div", {}, el("b", {}, `${opts.xName || "x"} ${x0 + best}`),
       el("table", {}, rows.map(({ s, v }) => el("tr", {},
         el("td", {}, el("span", { class: "sw", style: `background:${s.color}` }), " ", s.name),
-        el("td", { class: "num" }, fmt(v)))))));
+        el("td", { class: "num" }, opts.yFmt ? opts.yFmt(v) : fmt(v)))))));
   });
   overlay.addEventListener("mouseleave", () => {
     cross.setAttribute("visibility", "hidden");
@@ -955,6 +976,8 @@ async function viewStudies(ov, params) {
   };
 
   const drawBody = () => {
+    const refusalN = ft.refusal_n || null;
+    const mFmt = (k, v) => fmtMetric(k, v, refusalN);
     const plotPts = state.frontierOnly ? allPts.filter((p) => p.rank === 1) : allPts;
     const box = el("div");
     const tip = (p) => el("div", {},
@@ -962,10 +985,13 @@ async function viewStudies(ov, params) {
       p.rank === 1 ? " · frontier" : ` · rank ${p.rank}`, p.selected ? " · selected" : "", p.refined ? " · refined" : "",
       p.completed ? el("div", { class: "muted small ts" }, `${fmtTime(p.completed)}${p.duration_s != null ? ` · ${fmtDur(p.duration_s)}` : ""}`) : null,
       p.edges && p.edges.length ? el("div", { style: "margin:4px 0" }, p.edges.map((h) => el("span", { class: "badge warn", style: "margin-right:4px" }, h))) : null,
-      kvTable({ [state.x]: p.metrics[state.x], [state.y]: p.metrics[state.y], ...Object.fromEntries(ft.objectives.map((o) => [o, p.metrics[o]])) }),
+      kvTable({ [state.x]: p.metrics[state.x], [state.y]: p.metrics[state.y], ...Object.fromEntries(ft.objectives.map((o) => [o, p.metrics[o]])) }, mFmt),
       el("div", { class: "muted small", style: "margin-top:4px" }, "Click to pin full params"));
     const sc = scatter(box, plotPts, {
-      width: 900, height: 400, xLabel: state.x, yLabel: state.y, xLog: state.xLog, yLog: state.yLog,
+      width: 900, height: 400,
+      xLabel: metricLabel(state.x, refusalN), yLabel: metricLabel(state.y, refusalN),
+      xTick: isRateMetric(state.x) ? pctTick : null, yTick: isRateMetric(state.y) ? pctTick : null,
+      xLog: state.xLog, yLog: state.yLog,
       showFrontLine, tip, pinned: state.pinned, onHover: setHover,
       onClick: (p) => { state.pinned = state.pinned === p.trial ? null : p.trial; drawBody(); },
     });
@@ -990,7 +1016,7 @@ async function viewStudies(ov, params) {
           pinned.duration_s != null ? ` (${fmtDur(pinned.duration_s)})` : "") : null,
         pinned.edges && pinned.edges.length ? el("div", { style: "margin-bottom:8px" },
           pinned.edges.map((h) => el("span", { class: "badge warn", style: "margin-right:4px" }, "⚠ ", h))) : null,
-        el("h4", {}, "Metrics"), kvTable(pinned.metrics),
+        el("h4", {}, "Metrics"), kvTable(pinned.metrics, mFmt),
         el("h4", {}, "Parameters"),
         el("table", {}, el("tbody", {}, Object.entries(pinned.params).map(([k, v]) => {
           const hit = edgeDir(pinned.edges, k);
@@ -1040,8 +1066,8 @@ async function viewStudies(ov, params) {
         onclick: () => { state.pinned = state.pinned === p.trial ? null : p.trial; drawBody(); },
       },
         el("td", {}, trialLabel(p)),
-        objs.map((o) => el("td", { class: "num" }, fmt(p.metrics[o]))),
-        extraMetrics.map((m) => el("td", { class: "num" }, fmt(p.metrics[m]))),
+        objs.map((o) => el("td", { class: "num" }, mFmt(o, p.metrics[o]))),
+        extraMetrics.map((m) => el("td", { class: "num" }, mFmt(m, p.metrics[m]))),
         ft.params.map((k) => {
           const hit = edgeDir(p.edges, k);
           const rng = ranges[k];
@@ -1082,7 +1108,11 @@ async function viewStudies(ov, params) {
         },
         { name: `best ${o}`, values: best, color: "var(--s1)", step: true },
       ], {
-        title: `${o} by trial`, xName: "trial", xLabel: "trial", yLabel: o, height: 220,
+        title: `${metricLabel(o, refusalN)} by trial`, xName: "trial", xLabel: "trial",
+        yLabel: metricLabel(o, refusalN),
+        yTick: isRateMetric(o) ? pctTick : null,
+        yFmt: (v) => mFmt(o, v),
+        height: 220,
         onClickIndex: (idx) => {
           const tr = d.history.trials[idx];
           if (tr && ptByTrial.has(tr.trial)) { state.pinned = tr.trial; drawBody(); }
@@ -1121,7 +1151,7 @@ async function viewStudies(ov, params) {
           isRun && tr.started
             ? el("td", { class: "num ts", "data-since": tr.started }, `${fmtDur(elapsedS)} elapsed`)
             : el("td", { class: "num ts muted" }, fmtDur(tr.duration_s)),
-          objs.map((_o, idx) => el("td", { class: "num" }, tr.values ? fmt(tr.values[idx]) : "–")),
+          objs.map((o, idx) => el("td", { class: "num" }, tr.values ? mFmt(o, tr.values[idx]) : "–")),
           recentCols.map((k) => el("td", { class: "num" }, tr.params ? fmt(tr.params[k]) : "–")));
       }))));
 

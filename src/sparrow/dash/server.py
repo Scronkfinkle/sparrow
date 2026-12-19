@@ -41,6 +41,7 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 _SAFE_NAME = re.compile(r"[^/\\\x00.][^/\\\x00]*")  # one path segment, no leading dot (edit ids, set names)
 _NO_SIBLING_ROOTS = frozenset({Path("/"), Path("/tmp")})
+_UNSET = object()
 
 
 def _clean(o):
@@ -64,6 +65,20 @@ class Api:
     def __init__(self, store: Store, project: Project | None = None):
         self.store, self.project = store, project
         self._corpora_lock = threading.Lock()
+        self._refusal_n: int | None | object = _UNSET
+
+    def _get_refusal_n(self) -> int | None:
+        if self._refusal_n is _UNSET:
+            n = None
+            if self.project is not None:
+                try:
+                    from ..corpus import Corpora
+
+                    n = len(Corpora(self.project)[self.project.stage1.refusal_prompts])
+                except (KeyError, ValueError, OSError):
+                    n = None
+            self._refusal_n = n
+        return self._refusal_n  # type: ignore[return-value]
 
     def overview(self) -> dict:
         out = {"root": str(self.store.root), "studies": A.list_studies(self.store), "tree": A.edit_tree(self.store),
@@ -79,7 +94,11 @@ class Api:
     def study(self, id: str) -> dict:
         if id not in R.study_ids(self.store):
             raise KeyError(f"no study {id!r}")
-        return {"frontier": A.frontier_table(self.store, id), "history": A.trial_history(self.store, id)}
+        ft = A.frontier_table(self.store, id)
+        rn = self._get_refusal_n()
+        if rn is not None:
+            ft["refusal_n"] = rn
+        return {"frontier": ft, "history": A.trial_history(self.store, id)}
 
     def edits(self) -> dict:
         return {"tree": A.edit_tree(self.store), "evals": A.eval_table(self.store),
