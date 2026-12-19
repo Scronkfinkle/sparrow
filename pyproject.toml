@@ -1,0 +1,34 @@
+[project]
+name = "sparrow"
+version = "0.1.0.dev0"
+description = "SPARROW: closed-form refusal editing for chat models (private until publication)"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "torch", "transformers>=5.26", "peft>=0.21", "optuna>=5.0", "pydantic>=2.13", "pydantic-settings>=2.15",
+    "rich", "pandas", "pyarrow", "datasets", "safetensors", "numpy", "tomli-w", "typer",
+]
+
+[project.optional-dependencies]
+bench = ["lm-eval[hf]>=0.4"]
+
+[project.scripts]
+sparrow = "sparrow.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sparrow = ["dash/static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gpu: needs a GPU and real models (skipped unless --gpu)"]
+addopts = "-m 'not gpu'"
+
+[tool.ruff]
+line-length = 120
