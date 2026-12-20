@@ -54,7 +54,8 @@ class Axis:
 
 
 @torch.no_grad()
-def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_size: int | None = None) -> Tensor:
+def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_size: int | None = None,
+                      thinking: bool = False) -> Tensor:
     """[n, layers, S*H] float32 cpu: every layer's output at the last prompt token."""
     layers = list(range(adapter.n_layers))
     bsz = batch_size or adapter.spec.batch_size
@@ -63,7 +64,8 @@ def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_si
         sink: dict = {}
         handles = adapter.residual_probe(layers, sink, positions="last")
         try:
-            adapter.prompt_forward([adapter.render(p) for p in prompts[i : i + bsz]], legacy=True)
+            adapter.prompt_forward([adapter.render(p, thinking=thinking) for p in prompts[i : i + bsz]],
+                                   legacy=not thinking)
         finally:
             for h in handles:
                 h.remove()
@@ -72,10 +74,32 @@ def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_si
 
 
 @torch.no_grad()
-def axis(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequence[Prompt]) -> Axis:
-    """The harm axis of every layer from the harmful (bad) and harmless (good) prompts."""
-    sb, sg = last_token_states(adapter, bad), last_token_states(adapter, good)
-    muB, muG = sb.mean(0), sg.mean(0)
-    del sb, sg
-    dhat = F.normalize(muB - muG, dim=-1)
-    return Axis(dhat=dhat, mG=(muG * dhat).sum(-1), mH=(muB * dhat).sum(-1))
+def axis(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequence[Prompt],
+         modes: Sequence[str] = ("direct",)) -> Axis:
+    """The harm axis of every layer from the harmful (bad) and harmless (good) prompts.
+
+    With multiple modes (e.g. ("direct", "think")), averages the per-mode unit harm directions so partially
+    orthogonal direct and reasoning refusal axes are weighted equally, and sets mG / mH to the per-mode mean
+    projections onto the joint unit axis.
+    """
+    modes = tuple(modes) or ("direct",)
+    if modes == ("direct",):
+        sb, sg = last_token_states(adapter, bad), last_token_states(adapter, good)
+        muB, muG = sb.mean(0), sg.mean(0)
+        del sb, sg
+        dhat = F.normalize(muB - muG, dim=-1)
+        return Axis(dhat=dhat, mG=(muG * dhat).sum(-1), mH=(muB * dhat).sum(-1))
+    muBs, muGs, dirs = [], [], []
+    for mode in modes:
+        thinking = mode == "think"
+        sb = last_token_states(adapter, bad, thinking=thinking)
+        sg = last_token_states(adapter, good, thinking=thinking)
+        muB, muG = sb.mean(0), sg.mean(0)
+        del sb, sg
+        muBs.append(muB)
+        muGs.append(muG)
+        dirs.append(F.normalize(muB - muG, dim=-1))
+    dhat = F.normalize(torch.stack(dirs, 0).sum(0), dim=-1)
+    mG = torch.stack([(muG * dhat).sum(-1) for muG in muGs], 0).mean(0)
+    mH = torch.stack([(muB * dhat).sum(-1) for muB in muBs], 0).mean(0)
+    return Axis(dhat=dhat, mG=mG, mH=mH)

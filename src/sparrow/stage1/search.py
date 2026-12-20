@@ -60,14 +60,20 @@ def stage1_recipe(project: Project, corpora: Corpora | None = None) -> dict[str,
     """The stage-1 recipe of a project (no model needed): subject model fields, fit corpus hashes, solver fields."""
     corpora = corpora or Corpora(project)
     m, s = project.subject, project.stage1
+    solver = {f: getattr(s, f) for f in SOLVER_FIELDS}
+    if list(s.axis_modes) != ["direct"]:
+        solver["axis_modes"] = list(s.axis_modes)
     return {"model": m.identity(),
             "corpora": {"bad": corpora[s.bad].hash, "good": corpora[s.good].hash},
-            "solver": {f: getattr(s, f) for f in SOLVER_FIELDS}}
+            "solver": solver}
 
 
 def axis_rel(recipe: dict[str, Any]) -> str:
-    """Store path of the axis cached for a stage-1 recipe (depends on the model and the fit corpora only)."""
-    return f"stage1/axis/{content_hash({'model': recipe['model'], 'corpora': recipe['corpora']})}.safetensors"
+    """Store path of the axis cached for a stage-1 recipe (depends on the model, fit corpora, and non-default axis_modes)."""
+    key: dict[str, Any] = {"model": recipe["model"], "corpora": recipe["corpora"]}
+    if "axis_modes" in recipe.get("solver", {}):
+        key["axis_modes"] = recipe["solver"]["axis_modes"]
+    return f"stage1/axis/{content_hash(key)}.safetensors"
 
 
 class Stage1Session:
@@ -121,8 +127,9 @@ class Stage1Session:
             if self.store.exists(rel):
                 self._axis = Axis.load(self.store.path(rel))
             else:
-                log.info("stage 1: harm axis per layer (last-token clouds)")
-                self._axis = axis(self.adapter, self.prompts(self.spec.bad), self.prompts(self.spec.good))
+                log.info("stage 1: harm axis per layer (last-token clouds, modes=%s)", self.spec.axis_modes)
+                self._axis = axis(self.adapter, self.prompts(self.spec.bad), self.prompts(self.spec.good),
+                                  modes=self.spec.axis_modes)
                 self._axis.save(self.store.path(rel))
         return self._axis
 

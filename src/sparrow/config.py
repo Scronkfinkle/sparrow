@@ -118,6 +118,8 @@ class Stage1Spec(_Spec):
     max_rows: int = 40_000
     writer_layers: list[int] | None = Field(default=None, description="Explicit writers (writer_span is then ignored).")
     fit_renderings: list[Literal["single", "multiturn", "think"]] = ["single"]
+    axis_modes: list[Literal["direct", "think"]] = Field(
+        default=["direct"], description='Modes pooled into the stage-1 harm axis: ["direct"], ["think"], or ["direct", "think"].')
     fit_primers: str = Field(default="v4", description="Primer set of the multiturn rendering.")
     think_tokens: int = 48
     primer_tokens: int = 160

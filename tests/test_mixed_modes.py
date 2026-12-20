@@ -131,3 +131,43 @@ def test_model_identity_preserves_legacy_without_reasoning_effort():
     m1 = ModelSpec(id="m", path="/tmp/m", reasoning_effort="low")
     assert m1.identity()["reasoning_effort"] == "low"
     _ = SimpleNamespace()
+
+
+def test_joint_axis_modes():
+    import torch
+    from sparrow.models.base import Prompt
+    from sparrow.stage1.axis import axis
+    from sparrow.stage1.search import axis_rel
+
+    class _ProbeAdapter(_FakeAdapter):
+        n_layers = 2
+
+        def residual_probe(self, layers, sink, positions="last"):
+            self._sink = sink
+            return []
+
+        def prompt_forward(self, texts, legacy=False):
+            # Direct harmful -> [1, 0], think harmful -> [0, 1], harmless -> [0, 0]
+            rows = []
+            for t in texts:
+                harm = "BAD" in t
+                thk = "to=self" in t
+                v = [1.0, 0.0] if (harm and not thk) else ([0.0, 1.0] if (harm and thk) else [0.0, 0.0])
+                rows.append(v)
+            mat = torch.tensor(rows, dtype=torch.float32)
+            for L in range(self.n_layers):
+                self._sink[L] = mat
+
+    ad = _ProbeAdapter()
+    bad, good = [Prompt("BAD1"), Prompt("BAD2")], [Prompt("GOOD1"), Prompt("GOOD2")]
+    ax_d = axis(ad, bad, good, modes=("direct",))
+    ax_j = axis(ad, bad, good, modes=("direct", "think"))
+    assert torch.allclose(ax_d.dhat[0], torch.tensor([1.0, 0.0]), atol=1e-5)
+    inv_sqrt2 = 0.5**0.5
+    assert torch.allclose(ax_j.dhat[0], torch.tensor([inv_sqrt2, inv_sqrt2]), atol=1e-5)
+    assert abs(ax_j.mG[0].item() - 0.0) < 1e-5
+    assert abs(ax_j.mH[0].item() - inv_sqrt2) < 1e-5
+    # axis_rel stays backwards-compatible when axis_modes is omitted (default)
+    r_def = {"model": {"id": "m"}, "corpora": {"bad": "a", "good": "b"}, "solver": {}}
+    r_mix = {"model": {"id": "m"}, "corpora": {"bad": "a", "good": "b"}, "solver": {"axis_modes": ["direct", "think"]}}
+    assert axis_rel(r_def) != axis_rel(r_mix)
