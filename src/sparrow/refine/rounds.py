@@ -233,7 +233,7 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
                    rd: str, min_refused: int) -> dict:
     spec = project.refine
     band = list(range(spec.band[0], spec.band[1] + 1))
-    ensure_lora(adapter, [*parent.writers(), *[(L, "attn") for L in band]], project.stage1.lora_rank)
+    ensure_lora(adapter, [*parent.writers(), *adapter.writers(["attn"], band)], project.stage1.lora_rank)
     labs, answers = [], []
     for e in _lineage(parent):
         a, lab = pool_labels(project, adapter, store, judge, e, users, pool_hash)

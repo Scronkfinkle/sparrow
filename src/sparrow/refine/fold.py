@@ -90,7 +90,7 @@ class FoldVector:
         self.spec = (spec or Stage1Spec(bad="", good="")).model_copy(
             update={"writer_kinds": ["attn"], "benign_null": 0.0, "writer_layers": None})
         self.device = torch.device(device) if device is not None else default_device()
-        self.writers: list[WriterKey] = [(L, "attn") for L in self.band]
+        self.writers: list[WriterKey] = adapter.writers(["attn"], self.band)
         Z, A, code = capture_items(adapter, items, self.writers, max_rows or self.spec.max_rows, batch_size)
         self.cap = Capture(Z=Z, A=A, P={}, code=code)
 
@@ -117,7 +117,7 @@ class FoldVector:
         tgt = self.Hflag.float() if mode == "gated" else torch.ones(len(self.Hflag))
         n_layers, width = self.adapter.n_layers, self.adapter.streams * self.adapter.width
         out = {}
-        for L in self.band:
+        for L in sorted({L for L, _ in self.writers}):
             v = self.V[L]
             # research: d^_L = v^, mG_L = 0, mH_L = 1, p = -(s|v|) tgt, strength 1, gate 0 -> coeff = s |v| tgt
             dhat = torch.zeros(n_layers, width)
