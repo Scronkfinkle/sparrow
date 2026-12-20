@@ -336,7 +336,7 @@ def test_pipeline_formats(tmp_path):
     assert by[0]["edits"] == ["p0"] and by[0]["refined"] and by[1]["edits"] == []  # p1 is not registered
     assert ft["objectives"] == ["refusal", "kl_first"] and by[1]["metrics"] == {"refusal": 0.3, "kl_first": 0.1}
     labels = {n["edit_id"]: n["label"] for n in A.flatten_tree(A.edit_tree(store))}
-    assert labels["p0"] == "stage1 T2 λ1.50 p0" and labels["c0"] == "refine s0.5 c0"
+    assert labels["p0"] == "stage1 L2 λ1.50 p0" and labels["c0"] == "refine s0.5 c0"
 
     store.put_json("runs/eval/c0/results.json", {"edit_id": "c0", "parts": {
         "kl_first": {"result": 0.04}, "bench/gsm8k": {"result": 0.8}, "multiturn": {"result": {"kl_mt": 0.1}},

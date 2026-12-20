@@ -342,6 +342,25 @@ def eval_(project: ProjectOpt = Path("."),
 
 
 @app.command()
+def chat(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id, prefix, #trial, or 'base'.")] = "base",
+         project: ProjectOpt = Path("."),
+         system: Annotated[str | None, typer.Option(help="Override system prompt.")] = None,
+         thinking: Annotated[bool, typer.Option("--thinking/--no-thinking", help="Enable thinking mode.")] = False,
+         max_tokens: Annotated[int, typer.Option("--max-tokens", "-m", help="Max new tokens per reply.")] = 512,
+         temp: Annotated[float, typer.Option("--temp", "-t", help="Sampling temperature (0 = greedy).")] = 0.0,
+         top_p: Annotated[float, typer.Option("--top-p", help="Nucleus top-p when temp > 0.")] = 0.95) -> None:
+    """Interactive streaming chat with any SPARROW edit (applied live via LoRA; supports /base, /edit, /both, /think)."""
+    from sparrow.chat import chat_loop, resolve_chat_edit
+
+    pipe = _pipeline(project)
+    try:
+        eid = resolve_chat_edit(pipe, edit)
+        chat_loop(pipe, eid, system=system, thinking=thinking, max_new_tokens=max_tokens, temperature=temp, top_p=top_p)
+    except (LookupError, ValueError, *_rebuild_errors()) as e:
+        _fail(e)
+
+
+@app.command()
 def export(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id or unique prefix.")],
            out: Annotated[Path, typer.Option("--out", "-o", help="Output model folder.")],
            project: ProjectOpt = Path("."), force: ForceOpt = False) -> None:

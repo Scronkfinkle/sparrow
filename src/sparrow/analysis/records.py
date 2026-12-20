@@ -213,7 +213,28 @@ def get_dial(store: Store, edit_id: str) -> dict | None:
             "sigma_shift": out.get("sigma_shift"), "label": out.get("label")}
 
 
-def edit_label(edit: dict[str, Any] | None, edit_id: str) -> str:
+def edit_trials(store: Store) -> dict[str, int]:
+    """Map stage-1 edit_id -> Optuna trial number from saved study trial lists (`trials.json` / `frontier.json`)."""
+    out: dict[str, int] = {}
+    d = runs(store, SEARCH)
+    if not d.exists():
+        return out
+    for name in ("trials.json", "frontier.json"):
+        for p in sorted(d.glob(f"*/{name}")):
+            rows = store.get_json(p.relative_to(store.dir), None)
+            if isinstance(rows, dict):
+                rows = rows.get("points")
+            if not isinstance(rows, list):
+                continue
+            for r in rows:
+                eid = r.get("edit_id") if isinstance(r, dict) else None
+                tr = r.get("trial") if isinstance(r, dict) else None
+                if eid and tr is not None and eid not in out:
+                    out[eid] = int(tr)
+    return out
+
+
+def edit_label(edit: dict[str, Any] | None, edit_id: str, trial: int | None = None) -> str:
     """Display name: recipe label, else a short summary of the recipe + short id."""
     if edit_id == "base":
         return "base"
@@ -221,12 +242,16 @@ def edit_label(edit: dict[str, Any] | None, edit_id: str) -> str:
     if recipe.get("label"):
         return recipe["label"]
     kind, p = recipe.get("kind", "edit"), recipe.get("params")
+    tr = trial if trial is not None else recipe.get("trial")
     if kind == "stage1" and isinstance(p, dict) and {"target_layer", "strength"} <= set(p):
-        return f"stage1 T{p['target_layer']} λ{p['strength']:.2f} {edit_id[:6]}"
+        tpart = f" #{tr}" if tr is not None else ""
+        return f"stage1{tpart} L{p['target_layer']} λ{p['strength']:.2f} {edit_id[:6]}"
     if kind == "dial" and isinstance(p, dict) and {"target_layer", "delta"} <= set(p):
-        return f"dial Δ{p['delta']:+g} T{p['target_layer']} {edit_id[:6]}"
+        return f"dial Δ{p['delta']:+g} L{p['target_layer']} {edit_id[:6]}"
     if kind in ("refine", "round") and recipe.get("scale") is not None:
-        return f"{kind} s{recipe['scale']:g} {edit_id[:6]}"
+        rnd = (recipe.get("settings") or {}).get("round") if isinstance(recipe.get("settings"), dict) else None
+        rpart = f" r{rnd}" if rnd is not None else ""
+        return f"{kind}{rpart} s{recipe['scale']:g} {edit_id[:6]}"
     return f"{kind} {edit_id[:8]}"
 
 

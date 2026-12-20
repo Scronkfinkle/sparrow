@@ -687,7 +687,8 @@ class Pipeline:
         from sparrow.evals.suite import results_path
 
         reg = self.store.edits()
-        st["edits"] = [{"edit_id": e, "label": R.edit_label(reg.get(e), e), "parent": (reg.get(e) or {}).get("parent"),
+        trials = R.edit_trials(self.store)
+        st["edits"] = [{"edit_id": e, "label": R.edit_label(reg.get(e), e, trials.get(e)), "parent": (reg.get(e) or {}).get("parent"),
                         "evaluated": self.store.exists(results_path(e)) or self.store.exists(f"runs/eval/{e}/eval.json")}
                        for e in [BASE, *[x["edit_id"] for x in reg.list() if x["edit_id"] != BASE]]]
         return st

@@ -28,8 +28,9 @@ def edit_tree(store: Store) -> dict:
     """The lineage tree rooted at "base": nodes {edit_id, label, kind, recipe, parent, has_eval, answer_sets,
     children}. Edits whose parent is unknown hang off the root."""
     edits = _edits(store)
+    trials = R.edit_trials(store)
     evals = set(R.eval_ids(store))
-    nodes = {eid: {"edit_id": eid, "label": R.edit_label(e, eid), "kind": e["recipe"].get("kind"),
+    nodes = {eid: {"edit_id": eid, "label": R.edit_label(e, eid, trials.get(eid)), "kind": e["recipe"].get("kind"),
                    "recipe": e["recipe"], "parent": e["parent"], "created": e["created"], "children": []}
              for eid, e in edits.items()}
     root = nodes.pop("base", None) or {"edit_id": "base", "label": "base", "kind": "base", "recipe": {},
@@ -89,6 +90,7 @@ def eval_table(store: Store, edit_ids: list[str] | None = None) -> dict:
     """Rows of eval metrics, one per edit (tree order by default): {edit_id, label, kl_first, kl_response,
     sets: {name: set_summary}, benchmarks, multiturn}. Column lists collect what any row has."""
     edits = _edits(store)
+    trials = R.edit_trials(store)
     have = set(R.eval_ids(store))
     if edit_ids is None:
         edit_ids = [n["edit_id"] for n in flatten_tree(edit_tree(store)) if n["edit_id"] in have]
@@ -97,7 +99,7 @@ def eval_table(store: Store, edit_ids: list[str] | None = None) -> dict:
         rec = R.get_eval(store, eid) or {}
         mt_raw = rec.get("multiturn") or {}
         by_p = mt_raw.get("kl_mt_by_primer")
-        row = {"edit_id": eid, "label": R.edit_label(edits.get(eid), eid), "judge": rec.get("judge"),
+        row = {"edit_id": eid, "label": R.edit_label(edits.get(eid), eid, trials.get(eid)), "judge": rec.get("judge"),
                "kl_first": rec.get("kl_first"), "kl_response": rec.get("kl_response"),
                "sets": {k: set_summary(v) for k, v in (rec.get("sets") or {}).items()},
                "benchmarks": rec.get("benchmarks") or {},
@@ -197,6 +199,7 @@ def round_summaries(store: Store) -> list[dict]:
     """Every refinement round: by-source refused/delivered counts and rates, totals, the fold info, the labels of the
     edit that answered and of the edits produced. Sorted by lineage (answering edit) and round number."""
     edits = _edits(store)
+    trials = R.edit_trials(store)
     out = []
     for key in R.round_keys(store):
         r = R.get_round(store, key)
@@ -204,9 +207,10 @@ def round_summaries(store: Store) -> list[dict]:
               for s, c in (r.get("by_source") or {}).items()}
         tot_r = sum(c["refused"] for c in by.values())
         tot_n = sum(c["n"] for c in by.values())
+        ans = r.get("answered_by") or "base"
         out.append({**r, "by_source": by, "total": {"refused": tot_r, "n": tot_n, "rate": _rate(tot_r, tot_n)},
-                    "answered_by_label": R.edit_label(edits.get(r.get("answered_by")), r.get("answered_by") or "base"),
-                    "produced_labels": [R.edit_label(edits.get(e), e) for e in r.get("produced") or []]})
+                    "answered_by_label": R.edit_label(edits.get(ans), ans, trials.get(ans)),
+                    "produced_labels": [R.edit_label(edits.get(e), e, trials.get(e)) for e in r.get("produced") or []]})
     out.sort(key=lambda r: (r.get("group") or "", r.get("k") or 0, r["answered_by_label"]))
     return out
 
