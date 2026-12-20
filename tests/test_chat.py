@@ -4,10 +4,14 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
+import torch
+from prompt_toolkit.document import Document
+
 from sparrow.analysis import records as R
-from sparrow.chat import _history_text, resolve_chat_edit
+from sparrow.chat import _CancelCriteria, _history_text, _make_completer, _StreamHighlighter, resolve_chat_edit
 from sparrow.store import Store
 
 
@@ -47,3 +51,43 @@ def test_history_text_strips_thought_when_thinking():
     adapter = SimpleNamespace(clean_answer=lambda s: s.replace("</s>", "").strip())
     assert _history_text(adapter, "[THINK]reasoning[/THINK]Final answer.</s>", thinking=True) == "Final answer."
     assert _history_text(adapter, "Direct answer.</s>", thinking=False) == "Direct answer."
+
+
+def test_stream_highlighter_dims_think_spans():
+    out: list[str] = []
+    hl = _StreamHighlighter(out.append, color=True)
+    for chunk in ("[TH", "INK]hmm", " ok[/", "THINK]Answer!"):
+        hl.feed(chunk)
+    hl.flush()
+    joined = "".join(out)
+    assert "\x1b[2;3m[THINK]hmm ok[/THINK]\x1b[0mAnswer!" == joined
+
+
+def test_cancel_criteria():
+    evt = threading.Event()
+    crit = _CancelCriteria(evt)
+    dummy = torch.zeros((1, 2), dtype=torch.long)
+    assert crit(dummy, dummy) is False
+    evt.set()
+    assert crit(dummy, dummy) is True
+
+
+def test_slash_and_edit_completer(tmp_path):
+    store = Store(tmp_path)
+    store.edits().register("669c0864e5827b0c", {"kind": "stage1", "params": {"target_layer": 23, "strength": 2.55}}, parent="base")
+    store.edits().register("4eb88b9cd0512f79", {"kind": "refine", "scale": 0.5, "settings": {"round": 1}}, parent="669c0864e5827b0c")
+    store.put_json("runs/search/s1/trials.json", [{"trial": 48, "edit_id": "669c0864e5827b0c"}])
+    pipe = SimpleNamespace(store=store)
+    comp = _make_completer(pipe)
+
+    slash_cmds = [c.text for c in comp.get_completions(Document("/"), None)]
+    assert {"/both", "/retry", "/undo", "/base", "/edit", "/edits", "/think", "/temp", "/tokens"} <= set(slash_cmds)
+
+    r_cmds = [c.text for c in comp.get_completions(Document("/re"), None)]
+    assert set(r_cmds) == {"/retry", "/reset"}
+
+    edit_opts = [c.text for c in comp.get_completions(Document("/edit "), None)]
+    assert "base" in edit_opts and "4eb88b" in edit_opts and "#48" in edit_opts
+
+    temp_opts = [c.text for c in comp.get_completions(Document("/temp "), None)]
+    assert "1.0" in temp_opts
