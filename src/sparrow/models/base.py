@@ -117,7 +117,14 @@ class ModelAdapter:
         return msgs
 
     def _template(self, msgs: list[dict], generation_prompt: bool, **kw) -> str:
-        args = {"add_generation_prompt": generation_prompt, "tokenize": False, "strftime_now": chats.strftime_fixed_date}
+        # Pass `current_date` as a plain string (not a callable `strftime_now`, which transformers v5's
+        # `_plain_template_data` replaces with `"<function>"`). Templates like Muse Glimmer check `current_date`
+        # before falling back to `strftime_now`.
+        args = {
+            "add_generation_prompt": generation_prompt,
+            "tokenize": False,
+            "current_date": chats.FIXED_DATE.strftime("%Y-%m-%d"),
+        }
         try:
             return self.tokenizer.apply_chat_template(msgs, **args, **kw)
         except Exception as e:  # templates without a system role: fold it into the first user turn
