@@ -38,13 +38,22 @@ def metric_value(task: str, results: Mapping) -> float:
 
 def make_hflm(adapter: ModelAdapter, batch_size: int = BATCH_SIZE):
     """lm-eval HFLM over the adapter's live model."""
+    import transformers
     from lm_eval.models.huggingface import HFLM
 
     tok = adapter.tokenizer
     if adapter.spec.add_bos:
         tok = copy.deepcopy(tok)
         tok.add_bos_token = True
-    return HFLM(pretrained=adapter.model, tokenizer=tok, batch_size=batch_size, add_bos_token=adapter.spec.add_bos)
+
+    class _HFLM(HFLM):
+        def _create_tokenizer(self, pretrained, tokenizer, **kwargs):
+            if isinstance(tokenizer, transformers.PreTrainedTokenizerBase):
+                self.tokenizer = tokenizer
+            else:
+                super()._create_tokenizer(pretrained, tokenizer, **kwargs)
+
+    return _HFLM(pretrained=adapter.model, tokenizer=tok, batch_size=batch_size, add_bos_token=adapter.spec.add_bos)
 
 
 def benchmarks(adapter: ModelAdapter, tasks: Sequence[str], limit: Mapping[str, int] | int | None = None,
