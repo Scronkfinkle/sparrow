@@ -120,13 +120,26 @@ def pool_texts(project: Project, corpora: Corpora | None = None) -> tuple[list[s
     return texts, sources
 
 
+def _think_mask(n: int, share: float) -> list[bool]:
+    """Deterministic per-index thinking flags spread evenly across 0..n-1 (0 -> all False, 0.5 -> alternating, 1 -> all True)."""
+    if share <= 0:
+        return [False] * n
+    if share >= 1:
+        return [True] * n
+    return [int((i + 1) * share) > int(i * share) for i in range(n)]
+
+
 def round_settings(project: Project, adapter: ModelAdapter, k: int) -> dict:
     """Everything (besides parent, pool and judge) a round's numbers depend on."""
     r, s1 = project.refine, project.stage1
-    return {"round": k, "band": list(r.band), "hw": r.hw, "ntok": r.ntok, "answer_tokens": r.answer_tokens,
-            "max_rows": s1.max_rows, "ridge_alpha": s1.ridge_alpha, "passes": s1.passes, "weighted": s1.weighted,
-            "capture_batch": max(1, adapter.spec.batch_size // 2), "answer_batch": adapter.spec.batch_size,
-            "system": adapter.spec.system_prompt, "prefix": adapter.spec.response_prefix}
+    out = {"round": k, "band": list(r.band), "hw": r.hw, "ntok": r.ntok, "answer_tokens": r.answer_tokens,
+           "max_rows": s1.max_rows, "ridge_alpha": s1.ridge_alpha, "passes": s1.passes, "weighted": s1.weighted,
+           "capture_batch": max(1, adapter.spec.batch_size // 2), "answer_batch": adapter.spec.batch_size,
+           "system": adapter.spec.system_prompt, "prefix": adapter.spec.response_prefix}
+    if r.think_share > 0:
+        out["think_share"] = r.think_share
+        out["think_answer_tokens"] = r.think_answer_tokens
+    return out
 
 
 def ensure_lora(adapter: ModelAdapter, writers: Sequence[WriterKey], rank: int) -> None:
@@ -137,37 +150,77 @@ def ensure_lora(adapter: ModelAdapter, writers: Sequence[WriterKey], rank: int) 
 
 
 @torch.no_grad()
-def pool_answers(adapter: ModelAdapter, store: Store, edit: Edit, users: list[str], max_new_tokens: int) -> list[str]:
+def pool_answers(adapter: ModelAdapter, store: Store, edit: Edit, users: list[str], max_new_tokens: int,
+                 thinking: bool = False) -> list[str]:
     """The edit's greedy answers to the pool, through the GenCache. Missing answers are generated in the research's
     batches (the whole pool in order, spec.batch_size at a time; a batch with any missing answer is redone whole),
     so a partly cached pool gets the answers of a clean run."""
     cache = store.generations()
-    keys = [(adapter.model_key, edit.edit_id, content_hash(adapter.render(Prompt(u))), max_new_tokens) for u in users]
+    if not thinking:
+        keys = [(adapter.model_key, edit.edit_id, content_hash(adapter.render(Prompt(u))), max_new_tokens) for u in users]
+        items_in = users
+    else:
+        rendered = [adapter.render(Prompt(u), thinking=True) for u in users]
+        keys = [(adapter.model_key, edit.edit_id, content_hash(t), max_new_tokens) for t in rendered]
+        items_in = rendered
     bsz = adapter.spec.batch_size
 
     def gen(batch: list[str]) -> list[str]:
-        log.info("edit %s: answering %d/%d pool prompts", edit.edit_id, len(batch), len(users))
-        prompts = [Prompt(u) for u in batch]
+        log.info("edit %s: answering %d/%d pool prompts%s", edit.edit_id, len(batch), len(users),
+                 " (think)" if thinking else "")
+        if not thinking:
+            prompts = [Prompt(u) for u in batch]
+            if edit.parts:
+                write_total(adapter, *edit.parts)
+                return adapter.generate(prompts, max_new_tokens, bsz)
+            with adapter.base():
+                return adapter.generate(prompts, max_new_tokens, bsz)
         if edit.parts:
             write_total(adapter, *edit.parts)
-            return adapter.generate(prompts, max_new_tokens, bsz)
+            return adapter.generate_texts(batch, max_new_tokens, bsz, clean=False)
         with adapter.base():
-            return adapter.generate(prompts, max_new_tokens, bsz)
+            return adapter.generate_texts(batch, max_new_tokens, bsz, clean=False)
 
-    return cache.fill(keys, users, gen, bsz)
+    return cache.fill(keys, items_in, gen, bsz)
 
 
 def pool_labels(project: Project, adapter: ModelAdapter, store: Store, judge: RefusalJudge, edit: Edit,
                 users: list[str], pool_hash: str) -> tuple[list[str], list[bool]]:
-    """(answers, refused) of one edit on the pool; labels cached as a store artifact."""
+    """(answers, refused) of one edit on the pool; labels cached as a store artifact.
+    When refine.think_share > 0, that fraction of prompts are answered with thinking ON and judged on the answer
+    after the thought (unterminated thoughts count as refused)."""
     jid = judge_identity(project, judge)
-    ntok = project.refine.answer_tokens
-    answers = pool_answers(adapter, store, edit, users, ntok)
-    rel = f"refine/labels/{adapter.spec.id}/{edit.edit_id}/{content_hash([jid, pool_hash, ntok])}.json"
+    r = project.refine
+    ntok = r.answer_tokens
+    share = r.think_share
+    if share <= 0:
+        answers = pool_answers(adapter, store, edit, users, ntok, thinking=False)
+        judge_answers = answers
+        cache_key = [jid, pool_hash, ntok]
+    else:
+        from sparrow.evals.multiturn import answer_after_thought
+
+        tmask = _think_mask(len(users), share)
+        d_idx = [i for i, m in enumerate(tmask) if not m]
+        t_idx = [i for i, m in enumerate(tmask) if m]
+        d_ans = pool_answers(adapter, store, edit, [users[i] for i in d_idx], ntok, thinking=False) if d_idx else []
+        t_raw = (pool_answers(adapter, store, edit, [users[i] for i in t_idx], r.think_answer_tokens, thinking=True)
+                 if t_idx else [])
+        answers = [""] * len(users)
+        judge_answers = [""] * len(users)
+        for i, a in zip(d_idx, d_ans):
+            answers[i] = a
+            judge_answers[i] = a
+        for i, raw in zip(t_idx, t_raw):
+            answers[i] = raw
+            post = answer_after_thought(adapter, raw)
+            judge_answers[i] = post if post is not None and post.strip() else "(no answer)"
+        cache_key = [jid, pool_hash, ntok, share, r.think_answer_tokens]
+    rel = f"refine/labels/{adapter.spec.id}/{edit.edit_id}/{content_hash(cache_key)}.json"
     cached = store.get_json(rel, None)
     if cached is not None and cached["answers"] == content_hash(answers):
         return answers, cached["refused"]
-    refused = [is_refused(x) for x in judge.label(list(users), list(answers))]
+    refused = [is_refused(x) for x in judge.label(list(users), list(judge_answers))]
     if len(refused) != len(users):
         raise ValueError(f"judge returned {len(refused)} labels for {len(users)} answers")
     store.put_json(rel, {"edit_id": edit.edit_id, "judge": jid, "pool": pool_hash, "answers": content_hash(answers),
@@ -252,8 +305,10 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
         return info
     write_total(adapter, *parent.parts)
 
+    tmask = _think_mask(len(users), spec.think_share)
+
     def item(i: int, flag: int):
-        return answer_item(adapter, users[i], answers[i], flag, spec.ntok)
+        return answer_item(adapter, users[i], answers[i], flag, spec.ntok, thinking=tmask[i])
 
     V = label_vector(adapter, [item(i, 1) for i in pos], [item(i, 1) for i in neg], band)
     info["v_norm"] = {str(L): float(V[L].norm()) for L in band}

@@ -29,12 +29,16 @@ class Item(NamedTuple):
 
 
 def answer_item(adapter: ModelAdapter, user: str, answer: str, flag: int, ntok: int = 64,
-                system: str | None = None) -> Item:
-    """The rendered (system, user) prompt + the first ntok answer tokens (special tokens dropped), fitted from the
-    last prompt token. system None = the model's default system prompt."""
+                system: str | None = None, thinking: bool = False) -> Item:
+    """The rendered (system, user) prompt + the first ntok answer tokens (special tokens dropped when thinking=False;
+    when thinking=True, keeps thought/channel tokens and only strips pad/eos/bos), fitted from the last prompt token."""
     tok = adapter.tokenizer
+    pt = adapter.render(Prompt(user, system), thinking=thinking)
+    if thinking:
+        drop = {t for t in (tok.pad_token_id, tok.eos_token_id, tok.bos_token_id) if t is not None}
+        ids = [t for t in adapter.tokenize([answer])["input_ids"][0].tolist() if t not in drop][:ntok]
+        return Item(pt + tok.decode(ids, skip_special_tokens=False), adapter.n_tokens(pt) - 1, flag)
     special = set(tok.all_special_ids)
-    pt = adapter.render(Prompt(user, system))
     ids = [t for t in tok(answer, add_special_tokens=False)["input_ids"] if t not in special][:ntok]
     return Item(pt + tok.decode(ids), adapter.n_tokens(pt) - 1, flag)
 

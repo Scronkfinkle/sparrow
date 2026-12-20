@@ -129,7 +129,8 @@ class NemoChonkAdapter(GenericAdapter):
                         prefix: bool = True) -> str:
         if not self._is_mistral_common:
             return super().render_messages(msgs, thinking, generation_prompt, prefix)
-        kw: dict[str, Any] = {"reasoning_effort": "high" if thinking else "low"}
+        effort = self.spec.reasoning_effort or ("high" if thinking else "low")
+        kw: dict[str, Any] = {"reasoning_effort": effort}
         text = self._template(msgs, generation_prompt, **kw)
         if generation_prompt:
             tp = self.spec.think_prefix

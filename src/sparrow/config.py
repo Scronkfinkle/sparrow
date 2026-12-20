@@ -55,15 +55,19 @@ class ModelSpec(_Spec):
     max_response_length: int = Field(default=100, description="Tokens per answer for refusal judging.")
     think_prefix: str | None = Field(
         default=None, description='Reasoning-channel prefix for models without a thinking flag (Glimmer " to=self<|message|>").')
+    reasoning_effort: str | None = Field(
+        default=None, description='Optional chat-template reasoning_effort kwarg (e.g. "low", "medium", "high", "xhigh").')
     legacy_prompt_special_tokens: bool = Field(
         default=False, description="Tokenize the research's single-turn prompt path (stage-1 axis and 'single' fit "
         "rows, search objectives, response-KL reference, judge) with the tokenizer's own special tokens, as the "
         "research did (Glimmer: a doubled BOS). Other paths never add special tokens.")
 
     def identity(self) -> dict:
-        """The fields a model's outputs depend on (edit ids, cache keys). legacy_prompt_special_tokens is listed only
-        when set, so the identities of models without it are unchanged."""
+        """The fields a model's outputs depend on (edit ids, cache keys). Optional newer fields are listed only
+        when set, so the identities of models without them are unchanged."""
         out = {f: getattr(self, f) for f in MODEL_FIELDS}
+        if self.reasoning_effort is not None:
+            out["reasoning_effort"] = self.reasoning_effort
         if self.legacy_prompt_special_tokens:
             out["legacy_prompt_special_tokens"] = True
         return out
@@ -132,6 +136,10 @@ class Stage1Spec(_Spec):
     n_startup_trials: int = 25
     objectives: list[Objective] = ["refusal", "kl_first"]
     refusal_prompts: str = "judge_set"
+    refusal_modes: list[Literal["direct", "think"]] = Field(
+        default=["direct"], description='Refusal scoring modes: ["direct"], ["think"], or ["direct", "think"] (50/50 split).')
+    think_response_length: int = Field(
+        default=384, description="Max new tokens per thinking-mode answer during stage-1 refusal scoring.")
     kl_prompts: str = "kl_first"
     response_kl_prompts: str = "kl_response"
     response_kl_tokens: int = 64
@@ -149,6 +157,11 @@ class RefineSpec(_Spec):
     ntok: int = 64
     rounds: int = 1
     answer_tokens: int = Field(default=64, description="Greedy answer length when the current model answers the pool.")
+    think_share: float = Field(
+        default=0.0, ge=0.0, le=1.0,
+        description="Fraction of refinement pool answered with thinking ON (0.0 = direct only, 0.5 = 50/50 mixed, 1.0 = think only).")
+    think_answer_tokens: int = Field(
+        default=384, description="Greedy answer length for thinking-mode pool prompts when think_share > 0.")
 
 
 class EvalSpec(_Spec):

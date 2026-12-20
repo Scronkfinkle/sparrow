@@ -173,11 +173,15 @@ def search_identity(project: Project, corpora: Corpora | None = None) -> dict[st
     s = project.stage1
     used = {o: corpora[getattr(s, OBJECTIVE_CORPORA[o])].hash for o in s.objectives}
     refusal = "refusal" in s.objectives
-    return {"recipe": content_hash(stage1_recipe(project, corpora)), "search": {f: getattr(s, f) for f in SEARCH_FIELDS},
-            "objective_corpora": used,
-            "judge": {"spec": project.judge, "model": project.judge_model().identity()} if refusal else None,
-            "max_response_length": project.subject.max_response_length if refusal else None,
-            "response_kl_tokens": s.response_kl_tokens if "kl_response" in s.objectives else None}
+    out = {"recipe": content_hash(stage1_recipe(project, corpora)), "search": {f: getattr(s, f) for f in SEARCH_FIELDS},
+           "objective_corpora": used,
+           "judge": {"spec": project.judge, "model": project.judge_model().identity()} if refusal else None,
+           "max_response_length": project.subject.max_response_length if refusal else None,
+           "response_kl_tokens": s.response_kl_tokens if "kl_response" in s.objectives else None}
+    if refusal and list(s.refusal_modes) != ["direct"]:
+        out["refusal_modes"] = list(s.refusal_modes)
+        out["think_response_length"] = s.think_response_length
+    return out
 
 
 def study_key(project: Project, session: Stage1Session) -> str:

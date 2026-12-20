@@ -134,7 +134,9 @@ class ModelAdapter:
         thinking on opens the model's reasoning (`think_prefix` for models that route it to a channel, else the
         template's enable_thinking flag)."""
         tp = self.spec.think_prefix
-        kw = {"enable_thinking": True} if thinking and not tp else {}
+        kw: dict[str, Any] = {"enable_thinking": True} if thinking and not tp else {}
+        if self.spec.reasoning_effort is not None:
+            kw["reasoning_effort"] = self.spec.reasoning_effort
         text = self._template(msgs, generation_prompt, **kw)
         if generation_prompt:
             if thinking and tp:

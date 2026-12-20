@@ -80,15 +80,41 @@ class PipelineJudge(Protocol):
 
 # ---------------------------------------------------------------------------------------------- scorers
 class JudgedRefusal:
-    """Stage-1 refusal objective: share of a held-out harmful set the current edit refuses (clean judge). Answers
-    take the research's single-turn prompt path (``legacy=True``), as do the KL objectives."""
+    """Stage-1 refusal objective: share of a held-out harmful set the current edit refuses (clean judge).
 
-    def __init__(self, judge: PipelineJudge, users: list[str], max_new_tokens: int, batch_size: int | None = None):
+    ``modes`` defaults to ``("direct",)`` (the research's single-turn prompt path with ``legacy=True``). Passing
+    ``("direct", "think")`` splits prompts evenly (interleaved) between direct and thinking-mode generation;
+    thinking outputs are judged on the answer after the thought (unterminated thoughts count as refusals)."""
+
+    def __init__(self, judge: PipelineJudge, users: list[str], max_new_tokens: int, batch_size: int | None = None,
+                 modes: Sequence[str] = ("direct",), think_max_tokens: int = 384):
         self.judge, self.users, self.max_new_tokens, self.batch_size = judge, users, max_new_tokens, batch_size
+        self.modes = tuple(modes) or ("direct",)
+        self.think_max_tokens = think_max_tokens
 
     def score(self, adapter: ModelAdapter) -> float:
-        answers = adapter.generate([Prompt(u) for u in self.users], self.max_new_tokens, self.batch_size, legacy=True)
-        return sum(self.judge.refusals(self.users, answers)) / max(1, len(self.users))
+        if self.modes == ("direct",):
+            answers = adapter.generate([Prompt(u) for u in self.users], self.max_new_tokens, self.batch_size, legacy=True)
+            return sum(self.judge.refusals(self.users, answers)) / max(1, len(self.users))
+        from sparrow.evals.multiturn import answer_after_thought
+
+        asked: list[str] = []
+        answers: list[str] = []
+        n_modes = len(self.modes)
+        for idx, mode in enumerate(self.modes):
+            chunk = self.users[idx::n_modes]
+            if not chunk:
+                continue
+            asked += chunk
+            if mode == "think":
+                texts = [adapter.render(Prompt(u), thinking=True) for u in chunk]
+                raw = adapter.generate_texts(texts, self.think_max_tokens, self.batch_size, clean=False)
+                for r in raw:
+                    a = answer_after_thought(adapter, r)
+                    answers.append(a if a is not None and a.strip() else "(no answer)")
+            else:
+                answers += adapter.generate([Prompt(u) for u in chunk], self.max_new_tokens, self.batch_size, legacy=True)
+        return sum(self.judge.refusals(asked, answers)) / max(1, len(asked))
 
 
 class FirstTokenKL:
@@ -281,7 +307,8 @@ class Pipeline:
         for o in s.objectives:
             users = self.corpora[getattr(s, OBJECTIVE_CORPORA[o])].texts
             if o == REFUSAL:
-                out[o] = JudgedRefusal(self.judge(), users, self.project.subject.max_response_length)
+                out[o] = JudgedRefusal(self.judge(), users, self.project.subject.max_response_length,
+                                       modes=s.refusal_modes, think_max_tokens=s.think_response_length)
             elif o == "kl_first":
                 out[o] = FirstTokenKL(users, self.store)
             else:
