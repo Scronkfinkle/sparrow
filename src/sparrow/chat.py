@@ -3,7 +3,7 @@
 """Interactive terminal chat over any SPARROW edit (applied live via LoRA, no weight export needed).
 
 Features:
-- Up/Down arrow history (persisted per project in ``.sparrow/chat_history.txt``) + inline message editing
+- Ephemeral Up/Down arrow history (in-memory per session) + inline message editing
 - Live slash-command autocomplete popup (``/``) and dynamic edit picker (``/edit <TAB>``)
 - Bottom status bar showing active edit/base mode, thinking, sampling params, and turn count
 - Streaming output with dimmed ``[THINK]``/``<think>`` reasoning spans and Ctrl+C mid-generation cancel
@@ -331,19 +331,14 @@ def _make_completer(pipe: Pipeline):
 
 
 def _make_prompt_session(pipe: Pipeline, toolbar_fn: Callable[[], list[tuple[str, str]]]):
-    """Create a prompt_toolkit PromptSession with history, live slash popup, and status toolbar."""
+    """Create a prompt_toolkit PromptSession with ephemeral in-memory history, live slash popup, and status toolbar."""
     from prompt_toolkit import PromptSession
     from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
-    from prompt_toolkit.history import FileHistory, InMemoryHistory
+    from prompt_toolkit.history import InMemoryHistory
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.styles import Style
 
-    hist_path = pipe.store.dir / "chat_history.txt"
-    try:
-        hist_path.parent.mkdir(parents=True, exist_ok=True)
-        history = FileHistory(str(hist_path))
-    except OSError:
-        history = InMemoryHistory()
+    history = InMemoryHistory()
 
     kb = KeyBindings()
 
