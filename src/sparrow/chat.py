@@ -66,6 +66,7 @@ def stream_reply(
     max_new_tokens: int = 512,
     temperature: float = 0.0,
     top_p: float = 0.95,
+    min_p: float | None = None,
     use_base: bool = False,
     on_chunk: Callable[[str], None] | None = None,
 ) -> tuple[str, int, float]:
@@ -82,6 +83,8 @@ def stream_reply(
         gen_kw["eos_token_id"] = adapter.tokenizer.eos_token_id
     if temperature and temperature > 0:
         gen_kw.update(do_sample=True, temperature=float(temperature), top_p=float(top_p))
+        if min_p is not None and min_p > 0:
+            gen_kw["min_p"] = float(min_p)
     else:
         gen_kw["do_sample"] = False
 
@@ -173,6 +176,7 @@ def chat_loop(
     max_new_tokens: int = 512,
     temperature: float = 0.0,
     top_p: float = 0.95,
+    min_p: float | None = None,
 ) -> None:
     """Run an interactive terminal chat session over a materialized SPARROW edit."""
     trials = R.edit_trials(pipe.store)
@@ -264,7 +268,7 @@ def chat_loop(
                 raw, n_tok, dt = stream_reply(
                     pipe.adapter, history, prompt,
                     system=cur_system, thinking=cur_think,
-                    max_new_tokens=max_new_tokens, temperature=cur_temp, top_p=top_p,
+                    max_new_tokens=max_new_tokens, temperature=cur_temp, top_p=top_p, min_p=min_p,
                     use_base=ub, on_chunk=lambda s: (sys.stdout.write(s), sys.stdout.flush()),
                 )
                 print(f"\n({n_tok} tok in {dt:.1f}s = {n_tok / max(dt, 1e-6):.1f} tok/s)", flush=True)
@@ -275,7 +279,7 @@ def chat_loop(
         raw, n_tok, dt = stream_reply(
             pipe.adapter, history, line,
             system=cur_system, thinking=cur_think,
-            max_new_tokens=max_new_tokens, temperature=cur_temp, top_p=top_p,
+            max_new_tokens=max_new_tokens, temperature=cur_temp, top_p=top_p, min_p=min_p,
             use_base=use_base, on_chunk=lambda s: (sys.stdout.write(s), sys.stdout.flush()),
         )
         print(f"\n({n_tok} tok in {dt:.1f}s = {n_tok / max(dt, 1e-6):.1f} tok/s)", flush=True)
