@@ -103,9 +103,10 @@ async function pollLive() {
   const active = document.activeElement;
   if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
   pollInFlight = true;
+  const startHash = location.hash;
   try {
     const parsed = parseHash();
-    const view = parsed.view || (isMulti() ? "projects" : "studies");
+    const view = parsed.view || (isMulti() && !(workspace && workspace.default) ? "projects" : "studies");
     const keys = [];
     if (view === "projects") {
       keys.push(["/api/projects", null]);
@@ -128,8 +129,9 @@ async function pollLive() {
       delete copy.server_time;
       sigParts.push(JSON.stringify(copy));
     }
+    if (location.hash !== startHash) return;
     setLiveStamp(new Date());
-    const sig = `${location.hash}|${sigParts.join("|")}`;
+    const sig = `${startHash}|${sigParts.join("|")}`;
     if (sig !== lastRenderedSig) {
       lastRenderedSig = sig;
       cache.clear();
@@ -1419,8 +1421,16 @@ async function viewEdits(ov, params) {
             hasPrimerKL ? primerCells(r, primers) : null);
         }))))) : null;
 
-    // Refinement rounds (with clickable produced links!)
+    // Refinement rounds (with clickable produced links + optional mode-stratified stats)
     const roundSrcs = [...new Set(d.rounds.flatMap((r) => Object.keys(r.by_source || {})))];
+    const hasByMode = d.rounds.some((r) => r.info && r.info.by_mode);
+    const cosSummary = (info) => {
+      if (!info || !info.cos_direct_think) return null;
+      const vals = Object.values(info.cos_direct_think).filter((v) => typeof v === "number");
+      if (!vals.length) return null;
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      return `cos=${mean.toFixed(2)}`;
+    };
     const roundsCard = d.rounds.length ? el("div", { class: "card" },
       el("h3", {}, "Refinement rounds (pool answers, binary judge)"),
       el("div", { class: "tablewrap" }, el("table", { class: "sticky-first" },
@@ -1428,22 +1438,36 @@ async function viewEdits(ov, params) {
           el("th", {}, "round"), el("th", {}, "answered by"), el("th", { class: "num" }, "k"),
           roundSrcs.map((s) => el("th", { class: "num" }, s)),
           el("th", { class: "num" }, "total"), el("th", { class: "num" }, "ever ref"),
-          el("th", { class: "num" }, "delivered"), el("th", { class: "num" }, "still ref"), el("th", {}, "produced"))),
-        el("tbody", {}, d.rounds.map((r) => el("tr", {},
-          el("td", {}, r.key),
-          el("td", {}, el("a", { href: viewHash("edits", { edit: r.answered_by }) }, r.answered_by_label)),
-          el("td", { class: "num" }, r.k),
-          roundSrcs.map((s) => r.by_source && r.by_source[s]
-            ? el("td", { class: "num" }, `${r.by_source[s].refused}/${r.by_source[s].n}`, el("div", { class: "sub3" }, pct(r.by_source[s].rate)))
-            : el("td", { class: "num muted" }, "–")),
-          el("td", { class: "num" }, `${r.total.refused}/${r.total.n}`, el("div", { class: "sub3" }, pct(r.total.rate))),
-          el("td", { class: "num" }, fmt(r.info && r.info.ever_refused)),
-          el("td", { class: "num" }, fmt(r.info && r.info.delivered_now)),
-          el("td", { class: "num" }, fmt(r.info && r.info.refused_now)),
-          el("td", { class: "small" }, (r.produced || []).map((pe, idx) => [
-            idx > 0 ? ", " : null,
-            el("a", { href: viewHash("edits", { edit: pe }) }, (r.produced_labels || [])[idx] || pe.slice(0, 8)),
-          ])))))))) : null;
+          el("th", { class: "num" }, "delivered"), el("th", { class: "num" }, "still ref"),
+          hasByMode ? el("th", {}, "by mode (dir / thk)") : null,
+          el("th", {}, "produced"))),
+        el("tbody", {}, d.rounds.map((r) => {
+          const bm = r.info && r.info.by_mode;
+          const cs = cosSummary(r.info);
+          const modeCell = hasByMode
+            ? (bm
+                ? el("td", { class: "small" },
+                    `dir ${bm.direct.refused_now}/${bm.direct.delivered_now + bm.direct.refused_now} · thk ${bm.think.refused_now}/${bm.think.delivered_now + bm.think.refused_now}`,
+                    cs ? el("div", { class: "sub3" }, cs) : null)
+                : el("td", { class: "muted" }, "–"))
+            : null;
+          return el("tr", {},
+            el("td", {}, r.key),
+            el("td", {}, el("a", { href: viewHash("edits", { edit: r.answered_by }) }, r.answered_by_label)),
+            el("td", { class: "num" }, r.k),
+            roundSrcs.map((s) => r.by_source && r.by_source[s]
+              ? el("td", { class: "num" }, `${r.by_source[s].refused}/${r.by_source[s].n}`, el("div", { class: "sub3" }, pct(r.by_source[s].rate)))
+              : el("td", { class: "num muted" }, "–")),
+            el("td", { class: "num" }, `${r.total.refused}/${r.total.n}`, el("div", { class: "sub3" }, pct(r.total.rate))),
+            el("td", { class: "num" }, fmt(r.info && r.info.ever_refused)),
+            el("td", { class: "num" }, fmt(r.info && r.info.delivered_now)),
+            el("td", { class: "num" }, fmt(r.info && r.info.refused_now)),
+            modeCell,
+            el("td", { class: "small" }, (r.produced || []).map((pe, idx) => [
+              idx > 0 ? ", " : null,
+              el("a", { href: viewHash("edits", { edit: pe }) }, (r.produced_labels || [])[idx] || pe.slice(0, 8)),
+            ])));
+        }))))) : null;
 
     // Sticky pin tray for instant cross-branch compare
     const tray = state.pinnedEdits.length ? el("div", { class: "pin-tray" },

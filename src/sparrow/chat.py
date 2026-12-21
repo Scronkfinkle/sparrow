@@ -42,6 +42,7 @@ COMMANDS: list[tuple[str, str]] = [
     ("/edit", "Re-enable active edit, or switch: /edit <id | #trial | base>"),
     ("/edits", "List all edits in this project store (with eval metrics)"),
     ("/think", "Toggle thinking mode on/off"),
+    ("/effort", "Set reasoning effort (`low`, `medium`, `high`, `xhigh`, or `off`)"),
     ("/temp", "Set sampling temperature (0 = greedy, 1.0 = sampled)"),
     ("/tokens", "Set max new tokens per reply"),
     ("/system", "Show or update system prompt (`/system clear` to empty)"),
@@ -51,7 +52,14 @@ COMMANDS: list[tuple[str, str]] = [
 ]
 
 _THINK_OPEN = ("[THINK]", "<think>", "<|channel>thought", "to=self<|message|>")
-_THINK_CLOSE = ("[/THINK]", "</think>", "<channel|>", "to=user<|message|>")
+_THINK_CLOSE = (
+    "<|eom|><|start|>assistant to=user<|message|>",
+    "[/THINK]",
+    "</think>",
+    "<channel|>",
+    "to=user<|message|>",
+)
+_CHANNEL_CLOSE = ("<|eom|><|start|>assistant to=user<|message|>", "to=user<|message|>")
 
 # ANSI dim italic / reset for lightweight zero-flicker terminal streaming
 _ANSI_DIM = "\x1b[2;3m"
@@ -107,7 +115,11 @@ class _StreamHighlighter:
             hit = self._find_first(_THINK_CLOSE)
             if hit is not None:
                 idx, tok = hit
-                self._write(self._buf[: idx + len(tok)] + _ANSI_RESET)
+                if tok in _CHANNEL_CLOSE:
+                    # Replace raw Glimmer routing control tokens with a clean visual paragraph break
+                    self._write(self._buf[:idx].rstrip() + _ANSI_RESET + "\n\n")
+                else:
+                    self._write(self._buf[: idx + len(tok)] + _ANSI_RESET)
                 self.in_think = False
                 self._buf = self._buf[idx + len(tok) :]
                 continue
@@ -172,6 +184,7 @@ def stream_reply(
     max_new_tokens: int = 512,
     temperature: float = 0.0,
     top_p: float = 0.95,
+    top_k: int | None = None,
     min_p: float | None = None,
     use_base: bool = False,
     on_chunk: Callable[[str], None] | None = None,
@@ -191,6 +204,8 @@ def stream_reply(
         gen_kw["eos_token_id"] = adapter.tokenizer.eos_token_id
     if temperature and temperature > 0:
         gen_kw.update(do_sample=True, temperature=float(temperature), top_p=float(top_p))
+        if top_k is not None:
+            gen_kw["top_k"] = int(top_k)
         if min_p is not None and min_p > 0:
             gen_kw["min_p"] = float(min_p)
     else:
@@ -264,7 +279,19 @@ def resolve_chat_edit(pipe: Pipeline, ref: str) -> str:
         if not num_s.isdigit():
             raise LookupError(f"invalid trial reference {ref!r}")
         num = int(num_s)
-        by_trial = {tr: eid for eid, tr in R.edit_trials(pipe.store).items()}
+        reg = {e["edit_id"] for e in pipe.store.edits().list()}
+        # Prefer the current study first so trial numbers never collide across older studies
+        cur_study = pipe.study() if hasattr(pipe, "study") else None
+        if cur_study:
+            for name in ("frontier.json", "trials.json"):
+                rows = pipe.store.get_json(f"runs/search/{cur_study}/{name}", None)
+                if isinstance(rows, dict):
+                    rows = rows.get("points")
+                if isinstance(rows, list):
+                    for row in rows:
+                        if row.get("trial") == num and row.get("edit_id") in reg:
+                            return row["edit_id"]
+        by_trial = {tr: eid for eid, tr in R.edit_trials(pipe.store).items() if eid in reg}
         if num not in by_trial:
             raise LookupError(f"no saved edit for trial #{num}")
         return by_trial[num]
@@ -307,8 +334,10 @@ def list_edit_choices(pipe: Pipeline) -> list[tuple[str, str]]:
 
 
 def _make_completer(pipe: Pipeline):
-    """Build a prompt_toolkit Completer for slash commands, `/edit`, `/temp`, and `/tokens`."""
+    """Build a prompt_toolkit Completer for slash commands, `/edit`, `/effort`, `/temp`, and `/tokens`."""
     from prompt_toolkit.completion import Completer, Completion
+
+    cached_edits = list_edit_choices(pipe)
 
     class _ChatCompleter(Completer):
         def get_completions(self, document, complete_event):
@@ -325,11 +354,17 @@ def _make_completer(pipe: Pipeline):
             arg = rest.lstrip()
             start = -len(arg)
             if cmd == "/edit":
-                for val, desc in list_edit_choices(pipe):
+                for val, desc in cached_edits:
                     if val.lower().startswith(arg.lower()) or arg.lower() in desc.lower():
                         yield Completion(val, start_position=start, display=val, display_meta=desc)
+            elif cmd == "/effort":
+                for val, desc in [("low", "fast / concise reasoning"), ("medium", "moderate reasoning"),
+                                  ("high", "deep reasoning"), ("xhigh", "maximum reasoning"),
+                                  ("off", "use template default")]:
+                    if val.startswith(arg.lower()):
+                        yield Completion(val, start_position=start, display=val, display_meta=desc)
             elif cmd == "/temp":
-                for val, desc in [("0", "greedy (deterministic)"), ("0.7", "balanced sampling"), ("1.0", "Mistral recommended")]:
+                for val, desc in [("0", "greedy (deterministic)"), ("0.7", "balanced sampling"), ("1.0", "standard sampling")]:
                     if val.startswith(arg):
                         yield Completion(val, start_position=start, display=val, display_meta=desc)
             elif cmd == "/tokens":
@@ -434,11 +469,15 @@ def chat_loop(
     system: str | None = None,
     thinking: bool = False,
     max_new_tokens: int = 512,
-    temperature: float = 0.0,
-    top_p: float = 0.95,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    top_k: int | None = None,
     min_p: float | None = None,
+    effort: str | None = None,
 ) -> None:
     """Run an interactive terminal chat session over a materialized SPARROW edit."""
+    from sparrow.stage1.frontier import FingerprintMismatch, RecipeMismatch
+
     console = Console()
     trials = R.edit_trials(pipe.store)
 
@@ -451,10 +490,16 @@ def chat_loop(
         edit = pipe.materialize(active_id)
         pipe.apply(edit)
 
-    cur_system = pipe.project.subject.system_prompt if system is None else system
+    subj = pipe.project.subject
+    cur_system = subj.system_prompt if system is None else system
     cur_think = thinking
-    cur_temp = temperature
+    cur_temp = subj.temperature if temperature is None else temperature
+    cur_top_p = (subj.top_p if subj.temperature > 0 else 0.95) if top_p is None else top_p
+    cur_top_k = subj.top_k if top_k is None else top_k
+    cur_min_p = subj.min_p if min_p is None else min_p
     cur_max = max_new_tokens
+    if effort is not None:
+        pipe.adapter.spec = pipe.adapter.spec.model_copy(update={"reasoning_effort": None if effort == "off" else effort})
     history: list[tuple[str, str]] = []
     last_prompt: str | None = None
     is_tty = sys.stdin.isatty() and sys.stdout.isatty()
@@ -462,10 +507,16 @@ def chat_loop(
     def _toolbar() -> list[tuple[str, str]]:
         mode_style = "class:tb-base" if use_base else "class:tb-edit"
         mode_txt = " BASE (LoRA off) " if use_base else f" {_label(active_id)} "
-        samp = "greedy" if cur_temp <= 0 else f"temp={cur_temp:g} top_p={top_p:g}" + (f" min_p={min_p:g}" if min_p else "")
+        samp = "greedy" if cur_temp <= 0 else (
+            f"temp={cur_temp:g} top_p={cur_top_p:g}"
+            + (f" top_k={cur_top_k}" if cur_top_k is not None else "")
+            + (f" min_p={cur_min_p:g}" if cur_min_p else "")
+        )
+        eff = pipe.adapter.spec.reasoning_effort
+        eff_s = f" · effort:{eff}" if eff else ""
         return [
             (mode_style, mode_txt),
-            ("", f"  think:{'ON' if cur_think else 'off'} · {samp} · max:{cur_max} · turns:{len(history)}  "),
+            ("", f"  think:{'ON' if cur_think else 'off'}{eff_s} · {samp} · max:{cur_max} · turns:{len(history)}  "),
             ("class:tb-dim", "↑ history · / commands · Alt+Enter newline · Ctrl+C stop"),
         ]
 
@@ -476,10 +527,16 @@ def chat_loop(
         except Exception:  # noqa: BLE001  # pragma: no cover
             session = None
 
-    samp_s = "greedy" if cur_temp <= 0 else f"temp={cur_temp:g}, top_p={top_p:g}" + (f", min_p={min_p:g}" if min_p else "")
+    samp_s = "greedy" if cur_temp <= 0 else (
+        f"temp={cur_temp:g}, top_p={cur_top_p:g}"
+        + (f", top_k={cur_top_k}" if cur_top_k is not None else "")
+        + (f", min_p={cur_min_p:g}" if cur_min_p else "")
+    )
+    eff0 = pipe.adapter.spec.reasoning_effort
+    eff_hdr = f" · effort={eff0}" if eff0 else ""
     console.print(Panel.fit(
         f"[bold]{pipe.project.subject.id}[/bold]  ·  active: [bold green]{'base' if use_base else _label(active_id)}[/bold green]\n"
-        f"[dim]think={'on' if cur_think else 'off'} · {samp_s} · max_tokens={cur_max}[/dim]\n"
+        f"[dim]think={'on' if cur_think else 'off'}{eff_hdr} · {samp_s} · max_tokens={cur_max}[/dim]\n"
         f"[dim]Type [cyan]/[/cyan] for live command menu · [cyan]↑/↓[/cyan] edit past prompts · [cyan]/both[/cyan] compare vs base · [cyan]/retry[/cyan] re-roll[/dim]",
         title="SPARROW Chat",
         border_style="cyan",
@@ -496,13 +553,15 @@ def chat_loop(
             color=is_tty,
             start_in_think=bool(cur_think and pipe.adapter.spec.think_prefix),
         )
-        raw, n_tok, dt, cancelled = stream_reply(
-            pipe.adapter, history, prompt,
-            system=cur_system, thinking=cur_think,
-            max_new_tokens=cur_max, temperature=cur_temp, top_p=top_p, min_p=min_p,
-            use_base=as_base, on_chunk=hl.feed,
-        )
-        hl.flush()
+        try:
+            raw, n_tok, dt, cancelled = stream_reply(
+                pipe.adapter, history, prompt,
+                system=cur_system, thinking=cur_think,
+                max_new_tokens=cur_max, temperature=cur_temp, top_p=cur_top_p, top_k=cur_top_k, min_p=cur_min_p,
+                use_base=as_base, on_chunk=hl.feed,
+            )
+        finally:
+            hl.flush()
         tag = "base" if as_base else _label(active_id)
         stop_note = " · [yellow]cancelled[/yellow]" if cancelled else ""
         console.print(f"\n[dim]── {n_tok} tok · {dt:.1f}s · {n_tok / max(dt, 1e-6):.1f} tok/s · {tag}{stop_note} ──[/dim]")
@@ -548,6 +607,17 @@ def chat_loop(
             cur_think = not cur_think
             console.print(f"Thinking mode: [bold]{'ON' if cur_think else 'OFF'}[/bold]")
             continue
+        if line == "/effort" or line.startswith("/effort "):
+            arg = line[7:].strip().lower()
+            if not arg:
+                console.print(f"Reasoning effort: [bold]{pipe.adapter.spec.reasoning_effort or 'default'}[/bold]")
+            elif arg in ("off", "none", "default"):
+                pipe.adapter.spec = pipe.adapter.spec.model_copy(update={"reasoning_effort": None})
+                console.print("Reasoning effort: [bold]default[/bold]")
+            else:
+                pipe.adapter.spec = pipe.adapter.spec.model_copy(update={"reasoning_effort": arg})
+                console.print(f"Reasoning effort: [bold]{arg}[/bold]")
+            continue
         if line == "/base":
             use_base = True
             console.print("[yellow]Switched to base model (LoRA disabled).[/yellow]")
@@ -569,7 +639,7 @@ def chat_loop(
                 active_id = new_id
                 use_base = new_id == "base"
                 console.print(f"[green]Loaded {_label(active_id)}.[/green]")
-            except (LookupError, ValueError) as e:
+            except (LookupError, ValueError, RecipeMismatch, FingerprintMismatch) as e:
                 console.print(f"[red]Error:[/red] {e}")
             continue
         if line == "/system" or line.startswith("/system "):
@@ -609,13 +679,20 @@ def chat_loop(
                 console.print("[yellow]Usage: /tokens 512[/yellow]")
             continue
         if line == "/both" or line.startswith("/both "):
-            prompt = line[5:].strip() or last_prompt
+            arg = line[5:].strip()
+            prompt = arg or last_prompt
             if not prompt:
                 console.print("[yellow]Usage: /both <prompt> (or send a message first)[/yellow]")
                 continue
+            if active_id == "base":
+                console.print("[yellow]Active checkpoint is `base`; load an edit via `/edit <id>` to compare.[/yellow]")
+                continue
+            if not arg and history and history[-1][0] == prompt:
+                history.pop()
             last_prompt = prompt
-            _run_one(prompt, as_base=True, header="BASE (LoRA off)")
-            _run_one(prompt, as_base=False, header=_label(active_id))
+            _, cancelled = _run_one(prompt, as_base=True, header="BASE (LoRA off)")
+            if not cancelled:
+                _run_one(prompt, as_base=False, header=_label(active_id))
             continue
         if line == "/retry":
             if not last_prompt:

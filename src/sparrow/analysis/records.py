@@ -49,7 +49,7 @@ from ..store import Store
 
 SEARCH, EVAL, REFINE, AXIS = "search", "eval", "refine", "axis"
 JOURNALS, JOURNAL, STUDY_META = ("journal.log", "journal.jsonl"), "journal.jsonl", "study.json"
-REFUSING = {"REFUSAL", "REFUSED", "DEFLECTED", "NONE"}
+REFUSING = {"REFUSAL", "REFUSED", "DEFLECTED", "DEGENERATE", "NONE"}
 
 
 def runs(store: Store, kind: str) -> Path:
@@ -176,11 +176,20 @@ def get_round(store: Store, key: str) -> dict:
     info = store.get_json(f"runs/{REFINE}/{key}/info.json")
     lineage = info.get("edits") or ["base"]
     parent = lineage[-1]
-    produced = [e["edit_id"] for e in store.edits().list()
-                if e["parent"] == parent and e["recipe"].get("kind") in ("refine", "round")]
+    fp = info.get("fingerprint")
+    if isinstance(fp, dict) and fp:
+        produced = list(fp.keys())
+    else:
+        rdir = runs(store, REFINE) / key
+        produced = sorted(p.stem.removeprefix("dW_") for p in rdir.glob("dW_*.pt")) if rdir.exists() else []
+        if not produced:
+            produced = [e["edit_id"] for e in store.edits().list()
+                        if e["parent"] == parent and e["recipe"].get("kind") in ("refine", "round")]
+    keep_keys = ("ever_refused", "delivered_now", "refused_now", "skipped", "by_mode", "cos_direct_think",
+                 "v_norm_by_mode", "rows")
     return {"key": key, "k": len(lineage) - 1, "answered_by": parent, "produced": produced, "judge": None,
             "by_source": info.get("by_source"), "group": None,
-            "info": {k: info.get(k) for k in ("ever_refused", "delivered_now", "refused_now", "skipped") if k in info}}
+            "info": {k: info.get(k) for k in keep_keys if k in info}}
 
 
 def put_round(store: Store, key: str, record: dict) -> None:
@@ -249,9 +258,19 @@ def edit_label(edit: dict[str, Any] | None, edit_id: str, trial: int | None = No
     if kind == "dial" and isinstance(p, dict) and {"target_layer", "delta"} <= set(p):
         return f"dial Δ{p['delta']:+g} L{p['target_layer']} {edit_id[:6]}"
     if kind in ("refine", "round") and recipe.get("scale") is not None:
-        rnd = (recipe.get("settings") or {}).get("round") if isinstance(recipe.get("settings"), dict) else None
+        settings = recipe.get("settings") if isinstance(recipe.get("settings"), dict) else {}
+        rnd = settings.get("round")
         rpart = f" r{rnd}" if rnd is not None else ""
-        return f"{kind}{rpart} s{recipe['scale']:g} {edit_id[:6]}"
+        ts = settings.get("think_share") or 0
+        if settings.get("mode_stratified"):
+            mpart = " strat"
+        elif ts >= 1:
+            mpart = " think"
+        elif ts > 0:
+            mpart = " mix"
+        else:
+            mpart = ""
+        return f"{kind}{mpart}{rpart} s{recipe['scale']:g} {edit_id[:6]}"
     return f"{kind} {edit_id[:8]}"
 
 

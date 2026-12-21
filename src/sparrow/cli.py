@@ -333,8 +333,8 @@ def eval_(project: ProjectOpt = Path("."),
     pipe = _pipeline(project)
     ids = pipe.all_edits() if all_ else [resolve_edit(pipe.store, e) for e in edit] if edit else None
     try:
-        res = pipe.eval(ids, force=force, groups=groups.split(",") if groups else None)
-    except (LookupError, *_rebuild_errors()) as e:
+        res = pipe.eval(ids, force=force, groups=[g.strip() for g in groups.split(",") if g.strip()] if groups else None)
+    except (LookupError, ValueError, *_rebuild_errors()) as e:
         _fail(e)
     for eid, rec in res.items():
         console.print(f"eval {eid[:10]}: {_cached(rec)}")
@@ -346,9 +346,11 @@ def chat(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id, prefix
          project: ProjectOpt = Path("."),
          system: Annotated[str | None, typer.Option(help="Override system prompt.")] = None,
          thinking: Annotated[bool, typer.Option("--thinking/--no-thinking", help="Enable thinking mode.")] = False,
+         effort: Annotated[str | None, typer.Option("--effort", help="Override reasoning_effort (low/medium/high/xhigh/off).")] = None,
          max_tokens: Annotated[int, typer.Option("--max-tokens", "-m", help="Max new tokens per reply.")] = 512,
-         temp: Annotated[float, typer.Option("--temp", "-t", help="Sampling temperature (0 = greedy).")] = 0.0,
-         top_p: Annotated[float, typer.Option("--top-p", help="Nucleus top-p when temp > 0.")] = 0.95,
+         temp: Annotated[float | None, typer.Option("--temp", "-t", help="Sampling temperature (0 = greedy; default: model spec).")] = None,
+         top_p: Annotated[float | None, typer.Option("--top-p", help="Nucleus top-p when temp > 0.")] = None,
+         top_k: Annotated[int | None, typer.Option("--top-k", help="Top-k cap when temp > 0.")] = None,
          min_p: Annotated[float | None, typer.Option("--min-p", help="Min-p sampling threshold when temp > 0.")] = None) -> None:
     """Interactive streaming chat with any SPARROW edit (applied live via LoRA; supports /base, /edit, /both, /think)."""
     from sparrow.chat import chat_loop, resolve_chat_edit
@@ -357,7 +359,7 @@ def chat(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id, prefix
     try:
         eid = resolve_chat_edit(pipe, edit)
         chat_loop(pipe, eid, system=system, thinking=thinking, max_new_tokens=max_tokens, temperature=temp,
-                  top_p=top_p, min_p=min_p)
+                  top_p=top_p, top_k=top_k, min_p=min_p, effort=effort)
     except (LookupError, ValueError, *_rebuild_errors()) as e:
         _fail(e)
 
