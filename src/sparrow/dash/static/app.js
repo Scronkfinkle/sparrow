@@ -296,7 +296,7 @@ function el(tag, attrs, ...kids) {
     else if (k === "class") e.className = v;
     else e.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : String(c));
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : String(c));
   return e;
 }
 
@@ -307,7 +307,7 @@ function svg(tag, attrs, ...kids) {
     if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v);
   }
-  for (const c of kids.flat()) if (c !== null && c !== undefined) e.append(c instanceof Node ? c : String(c));
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined) e.append(c instanceof Node ? c : String(c));
   return e;
 }
 
@@ -1030,9 +1030,12 @@ async function viewStudies(ov, params) {
         pinned.edits.length ? [
           el("h4", {}, "Edits & refinement lineage"),
           el("ul", { class: "small", style: "padding-left:16px;margin:4px 0" },
-            pinned.edits.flatMap((eid) => descendants(eid)).map((n) => el("li", { style: "margin:3px 0" },
+            pinned.edits.flatMap((eid) => descendants(eid).map((n) => el("li", { style: "margin:3px 0" },
               el("a", { href: viewHash("edits", { edit: n.edit_id }) }, n.label), " ",
-              el("a", { class: "muted", href: viewHash("compare", { a: "base", b: n.edit_id }) }, "[vs base]")))),
+              n.edit_id !== eid
+                ? [el("a", { class: "muted", href: viewHash("compare", { a: eid, b: n.edit_id }) }, `[vs #${pinned.trial}]`), " "]
+                : null,
+              el("a", { class: "muted", href: viewHash("compare", { a: "base", b: n.edit_id }) }, "[vs base]"))))),
         ] : null,
       ] : el("p", { class: "muted" }, "Click any point or frontier row to inspect parameters, range positions, and refined edits."),
       ft.meta && ft.meta.source ? el("p", { class: "muted small mono", style: "margin-top:10px" }, `source: ${ft.meta.source}`) : null);
