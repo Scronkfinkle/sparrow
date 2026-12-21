@@ -326,6 +326,15 @@ class Pipeline:
         t0 = time.time()
         self.axis()
         frontier = stage1_search(self.project, self.adapter, self.store, self.scorers(), self.session, n)
+        # Cache frontier stage-1 dWs while the capture is already in RAM so chat/refine/eval/export load in <1s.
+        if self._session is not None and self._session._capture is not None:
+            for p in frontier.points:
+                rel = f"stage1/dW/{p.edit_id}.pt"
+                if not self.store.exists(rel):
+                    params = p.params if isinstance(p.params, Stage1Params) else Stage1Params.from_dict(p.params)
+                    dws = self._session.solve(params)
+                    self.store.put_tensor(rel, dws)
+                    self._dws[p.edit_id] = dws
         n_done = len(self.store.get_json(f"runs/search/{frontier.study}/trials.json"))
         self._annotate_study(frontier.study)
         return self._record("search", key, {"n_trials": n, "objectives": list(self.project.stage1.objectives)},
@@ -462,9 +471,13 @@ class Pipeline:
 
     def _stage1_dws(self, edit_id: str, point: FrontierPoint | None = None) -> dict[WriterKey, Any]:
         if edit_id not in self._dws:
+            rel = f"stage1/dW/{edit_id}.pt"
+            if self.store.exists(rel):
+                self._dws[edit_id] = self.store.get_tensor(rel)
+                return self._dws[edit_id]
             point = point or self._find_point(edit_id)
             if point is not None:
-                self._dws[edit_id] = reproduce(self.project, self.adapter, self.store, point, self.session)
+                dws = reproduce(self.project, self.adapter, self.store, point, self.session)
             else:
                 rec = self.store.edits().get(edit_id)
                 if rec is None or rec["recipe"].get("kind") != "stage1" or "params" not in rec["recipe"]:
@@ -473,7 +486,9 @@ class Pipeline:
                     raise RecipeMismatch(f"edit {edit_id} was made with another stage-1 recipe")
                 log.warning("edit %s: no saved trial (no fingerprint to check), re-solving its params", edit_id)
                 params = Stage1Params.from_dict(rec["recipe"]["params"])
-                self._dws[edit_id] = self.session.solve(params)
+                dws = self.session.solve(params)
+            self.store.put_tensor(rel, dws)
+            self._dws[edit_id] = dws
         return self._dws[edit_id]
 
     def materialize(self, edit_id: str) -> Edit:
