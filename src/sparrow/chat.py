@@ -50,8 +50,8 @@ COMMANDS: list[tuple[str, str]] = [
     ("/quit", "Exit chat"),
 ]
 
-_THINK_OPEN = ("[THINK]", "<think>", "<|channel>thought")
-_THINK_CLOSE = ("[/THINK]", "</think>", "<channel|>")
+_THINK_OPEN = ("[THINK]", "<think>", "<|channel>thought", "to=self<|message|>")
+_THINK_CLOSE = ("[/THINK]", "</think>", "<channel|>", "to=user<|message|>")
 
 # ANSI dim italic / reset for lightweight zero-flicker terminal streaming
 _ANSI_DIM = "\x1b[2;3m"
@@ -72,11 +72,13 @@ class _CancelCriteria(StoppingCriteria):
 class _StreamHighlighter:
     """Streams text to a writer while dimming reasoning blocks (`[THINK]...[/THINK]`, `<think>...</think>`)."""
 
-    def __init__(self, write: Callable[[str], None], *, color: bool = True):
+    def __init__(self, write: Callable[[str], None], *, color: bool = True, start_in_think: bool = False):
         self._write = write
         self._color = color
-        self.in_think = False
+        self.in_think = bool(start_in_think)
         self._buf = ""
+        if self._color and self.in_think:
+            self._write(_ANSI_DIM)
 
     def feed(self, piece: str) -> None:
         if not piece:
@@ -148,12 +150,16 @@ def _strip_specials(adapter: ModelAdapter, text: str) -> str:
 
 
 def _history_text(adapter: ModelAdapter, raw: str, thinking: bool) -> str:
-    cleaned = _strip_specials(adapter, raw)
     if thinking:
-        _, ans = split_thought(cleaned)
+        if getattr(adapter, "spec", None) is not None:
+            from sparrow.evals.multiturn import answer_after_thought
+
+            ans = answer_after_thought(adapter, raw)
+        else:
+            _, ans = split_thought(_strip_specials(adapter, raw))
         if ans is not None:
             return ans.strip()
-    return cleaned
+    return _strip_specials(adapter, raw)
 
 
 def stream_reply(
@@ -180,7 +186,8 @@ def stream_reply(
         "max_new_tokens": max_new_tokens,
         "pad_token_id": adapter.tokenizer.pad_token_id,
     }
-    if adapter.tokenizer.eos_token_id is not None:
+    gen_cfg_eos = getattr(getattr(adapter.model, "generation_config", None), "eos_token_id", None)
+    if gen_cfg_eos is None and adapter.tokenizer.eos_token_id is not None:
         gen_kw["eos_token_id"] = adapter.tokenizer.eos_token_id
     if temperature and temperature > 0:
         gen_kw.update(do_sample=True, temperature=float(temperature), top_p=float(top_p))
@@ -192,9 +199,12 @@ def stream_reply(
     stop_evt = cancel_event or threading.Event()
     gen_kw["stopping_criteria"] = StoppingCriteriaList([_CancelCriteria(stop_evt)])
 
-    specials_to_hide = [
-        t for t in (adapter.tokenizer.eos_token, adapter.tokenizer.pad_token, adapter.tokenizer.bos_token) if t
-    ]
+    eos_ids = gen_cfg_eos if isinstance(gen_cfg_eos, (list, tuple)) else ([gen_cfg_eos] if gen_cfg_eos is not None else [])
+    eos_toks = [adapter.tokenizer.convert_ids_to_tokens(i) for i in eos_ids]
+    specials_to_hide = list(dict.fromkeys(
+        t for t in (*eos_toks, adapter.tokenizer.eos_token, adapter.tokenizer.pad_token, adapter.tokenizer.bos_token)
+        if isinstance(t, str) and t
+    ))
 
     t0 = time.perf_counter()
     if on_chunk is None:
@@ -481,7 +491,11 @@ def chat_loop(
             console.print(f"\n[{style}]── {header} ──[/{style}]")
         else:
             console.print()
-        hl = _StreamHighlighter(lambda s: (sys.stdout.write(s), sys.stdout.flush()), color=is_tty)
+        hl = _StreamHighlighter(
+            lambda s: (sys.stdout.write(s), sys.stdout.flush()),
+            color=is_tty,
+            start_in_think=bool(cur_think and pipe.adapter.spec.think_prefix),
+        )
         raw, n_tok, dt, cancelled = stream_reply(
             pipe.adapter, history, prompt,
             system=cur_system, thinking=cur_think,
