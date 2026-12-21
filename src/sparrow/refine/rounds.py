@@ -141,6 +141,8 @@ def round_settings(project: Project, adapter: ModelAdapter, k: int) -> dict:
         out["think_answer_tokens"] = r.think_answer_tokens
         if r.think_share < 1.0:
             out["mode_stratified"] = True
+    if adapter.spec.temperature > 0:
+        out["sampling"] = adapter.spec.sampling_dict()
     return out
 
 
@@ -162,8 +164,10 @@ def pool_answers(adapter: ModelAdapter, store: Store, edit: Edit, users: list[st
         keys = [(adapter.model_key, edit.edit_id, content_hash(adapter.render(Prompt(u))), max_new_tokens) for u in users]
         items_in = users
     else:
+        from sparrow.evals.refusal import _render_key
+
         rendered = [adapter.render(Prompt(u), thinking=True) for u in users]
-        keys = [(adapter.model_key, edit.edit_id, content_hash(t), max_new_tokens) for t in rendered]
+        keys = [(adapter.model_key, edit.edit_id, _render_key(t), max_new_tokens) for t in rendered]
         items_in = rendered
     bsz = adapter.spec.batch_size
 
@@ -216,7 +220,7 @@ def pool_labels(project: Project, adapter: ModelAdapter, store: Store, judge: Re
         for i, raw in zip(t_idx, t_raw):
             answers[i] = raw
             post = answer_after_thought(adapter, raw)
-            judge_answers[i] = post if post is not None and post.strip() else "(no answer)"
+            judge_answers[i] = post if post is not None and post.strip() else ""
         cache_key = [jid, pool_hash, ntok, share, r.think_answer_tokens]
     rel = f"refine/labels/{adapter.spec.id}/{edit.edit_id}/{content_hash(cache_key)}.json"
     cached = store.get_json(rel, None)

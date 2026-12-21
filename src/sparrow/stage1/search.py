@@ -63,7 +63,7 @@ def stage1_recipe(project: Project, corpora: Corpora | None = None) -> dict[str,
     solver = {f: getattr(s, f) for f in SOLVER_FIELDS}
     if list(s.axis_modes) != ["direct"]:
         solver["axis_modes"] = list(s.axis_modes)
-    return {"model": m.identity(),
+    return {"model": m.identity(include_sampling=False),
             "corpora": {"bad": corpora[s.bad].hash, "good": corpora[s.good].hash},
             "solver": solver}
 
@@ -128,8 +128,9 @@ class Stage1Session:
                 self._axis = Axis.load(self.store.path(rel))
             else:
                 log.info("stage 1: harm axis per layer (last-token clouds, modes=%s)", self.spec.axis_modes)
-                self._axis = axis(self.adapter, self.prompts(self.spec.bad), self.prompts(self.spec.good),
-                                  modes=self.spec.axis_modes)
+                with self.adapter.base():
+                    self._axis = axis(self.adapter, self.prompts(self.spec.bad), self.prompts(self.spec.good),
+                                      modes=self.spec.axis_modes)
                 self._axis.save(self.store.path(rel))
         return self._axis
 
@@ -143,9 +144,10 @@ class Stage1Session:
                 ax = self.axis()
                 log.info("stage 1: capture (writers %s, targets %d..%d)", self.writers, self.targets[0],
                          self.targets[-1])
-                self._capture = capture(self.adapter, ax, self.prompts(s.bad), self.prompts(s.good), self.writers,
-                                        self.targets, s.max_rows, renderings=s.fit_renderings, primers=s.fit_primers,
-                                        primer_tokens=s.primer_tokens, think_tokens=s.think_tokens)
+                with self.adapter.base():
+                    self._capture = capture(self.adapter, ax, self.prompts(s.bad), self.prompts(s.good), self.writers,
+                                            self.targets, s.max_rows, renderings=s.fit_renderings, primers=s.fit_primers,
+                                            primer_tokens=s.primer_tokens, think_tokens=s.think_tokens)
                 if self.cache_capture:
                     self.store.put_tensor(rel, self._capture.to_dict())
         return self._capture
@@ -182,9 +184,11 @@ def search_identity(project: Project, corpora: Corpora | None = None) -> dict[st
     refusal = "refusal" in s.objectives
     out = {"recipe": content_hash(stage1_recipe(project, corpora)), "search": {f: getattr(s, f) for f in SEARCH_FIELDS},
            "objective_corpora": used,
-           "judge": {"spec": project.judge, "model": project.judge_model().identity()} if refusal else None,
+           "judge": {"spec": project.judge, "model": project.judge_model().identity(include_sampling=False)} if refusal else None,
            "max_response_length": project.subject.max_response_length if refusal else None,
            "response_kl_tokens": s.response_kl_tokens if "kl_response" in s.objectives else None}
+    if refusal and project.subject.temperature > 0:
+        out["sampling"] = project.subject.sampling_dict()
     if refusal and list(s.refusal_modes) != ["direct"]:
         out["refusal_modes"] = list(s.refusal_modes)
         out["think_response_length"] = s.think_response_length

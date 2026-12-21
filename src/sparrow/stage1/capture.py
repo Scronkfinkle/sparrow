@@ -88,7 +88,8 @@ def extra_renderings(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequenc
         sysmsg = _system(adapter, bad[0]) if bad else adapter.spec.system_prompt
         qs = chats.PRIMER_SETS[primers]
         first = [adapter.render_messages(adapter.messages(sysmsg, [(q, None)])) for q in qs]
-        answers = adapter.generate_texts(first, primer_tokens)
+        with adapter.greedy():
+            answers = adapter.generate_texts(first, primer_tokens)
         for i, (p, harmful) in enumerate(prompts):
             q, a = qs[i % len(qs)], answers[i % len(answers)]
             full = adapter.render_messages(adapter.messages(_system(adapter, p), [(q, a), (p.user, None)]))
@@ -97,7 +98,8 @@ def extra_renderings(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequenc
         log.info("multiturn rendering: %d conversations, e.g. primer answer %r", len(prompts), answers[0][:80])
     if "think" in renderings:
         texts = [adapter.render(p, thinking=True) for p, _ in prompts]
-        thoughts = adapter.generate_texts(texts, think_tokens, clean=False)
+        with adapter.greedy():
+            thoughts = adapter.generate_texts(texts, think_tokens, clean=False)
         pad = adapter.tokenizer.pad_token or ""
         for t, th, (_, harmful) in zip(texts, thoughts, prompts):
             out.append((t + (th.replace(pad, "") if pad else th), 0, int(harmful)))

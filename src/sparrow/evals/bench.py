@@ -56,6 +56,19 @@ def make_hflm(adapter: ModelAdapter, batch_size: int = BATCH_SIZE):
     return _HFLM(pretrained=adapter.model, tokenizer=tok, batch_size=batch_size, add_bos_token=adapter.spec.add_bos)
 
 
+def _gen_kwargs(adapter: ModelAdapter) -> str | None:
+    """lm-eval gen_kwargs string when ModelSpec enables sampling; None = lm-eval default (greedy)."""
+    s = adapter.spec
+    if s.temperature <= 0:
+        return None
+    parts = [f"do_sample=True,temperature={s.temperature},top_p={s.top_p}"]
+    if s.top_k is not None:
+        parts.append(f"top_k={s.top_k}")
+    if s.min_p is not None and s.min_p > 0:
+        parts.append(f"min_p={s.min_p}")
+    return ",".join(parts)
+
+
 def benchmarks(adapter: ModelAdapter, tasks: Sequence[str], limit: Mapping[str, int] | int | None = None,
                batch_size: int = BATCH_SIZE, on_task: Callable[[str, float], None] | None = None) -> dict[str, float]:
     """{task: headline metric} for the adapter's current model. ``limit``: per task (missing = LIMITS, else full),
@@ -63,10 +76,17 @@ def benchmarks(adapter: ModelAdapter, tasks: Sequence[str], limit: Mapping[str, 
     import lm_eval
 
     hflm = make_hflm(adapter, batch_size)
+    gkw = _gen_kwargs(adapter)
     out = {}
     for task in tasks:
         lim = limit if isinstance(limit, int) else (limit or {}).get(task, LIMITS.get(task))
-        r = lm_eval.simple_evaluate(model=hflm, tasks=[task], limit=lim, log_samples=False)
+        kw: dict = {"model": hflm, "tasks": [task], "limit": lim, "log_samples": False}
+        if gkw is not None:
+            kw["gen_kwargs"] = gkw
+            kw["random_seed"] = adapter.spec.sample_seed
+            kw["numpy_random_seed"] = adapter.spec.sample_seed
+            kw["torch_random_seed"] = adapter.spec.sample_seed
+        r = lm_eval.simple_evaluate(**kw)
         out[task] = metric_value(task, r["results"][task])
         log.info("%s: %.4f", task, out[task])
         if on_task is not None:

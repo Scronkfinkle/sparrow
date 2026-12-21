@@ -57,8 +57,23 @@ def run_suite(project: Project, adapter: ModelAdapter, store: Store, edit_id: st
     ``groups`` restricts the run to some of kl / refusal / multiturn / bench; ``force`` reruns finished parts."""
     ev = project.eval
     corpora = corpora or Corpora(project)
-    judge = judge or judge_for(project, adapter, store, mode="binary")
-    three = judge_for(project, adapter, store, mode="3way") if project.judge.mode == "3way" else None
+    _judge: Judge | None = judge
+    _three: Judge | None = None
+    _three_loaded = False
+
+    def need_judge() -> Judge:
+        nonlocal _judge
+        if _judge is None:
+            _judge = judge_for(project, adapter, store, mode="binary")
+        return _judge
+
+    def need_three() -> Judge | None:
+        nonlocal _three, _three_loaded
+        if not _three_loaded:
+            _three = judge_for(project, adapter, store, mode="3way") if project.judge.mode == "3way" else None
+            _three_loaded = True
+        return _three
+
     rel = results_path(edit_id)
     doc = store.get_json(rel, None) or {"edit_id": edit_id, "parts": {}}
     doc["model"] = adapter.spec.id
@@ -91,24 +106,27 @@ def run_suite(project: Project, adapter: ModelAdapter, store: Store, edit_id: st
             part("kl_response", {"prompts": c2.hash, "tokens": n},
                  lambda: kl_response(adapter, response_reference(adapter, as_prompts(c2.texts), n, store)))
     if "refusal" in groups:
+        j = need_judge()
+        t3 = need_three()
         for name in ev.sets:
             c = corpora[name]
 
-            def run_set(c=c, name=name) -> dict:
-                res, rows = refusal_set(adapter, judge, c, store, edit_id, n_tok, three)
+            def run_set(c=c, name=name, j=j, t3=t3) -> dict:
+                res, rows = refusal_set(adapter, j, c, store, edit_id, n_tok, t3)
                 store.put_json(Path("runs") / "eval" / edit_id / "answers" / f"{name}.json", rows)
                 return res
 
-            part(f"refusal/{name}", {"prompts": c.hash, "judge": judge.id, "three": three and three.id,
+            part(f"refusal/{name}", {"prompts": c.hash, "judge": j.id, "three": t3 and t3.id,
                                      "tokens": n_tok}, run_set)
     if "multiturn" in groups and ev.multiturn and ev.sets:
+        j = need_judge()
         dev = "dev" if "dev" in ev.sets else ev.sets[0]
         req, klc = corpora[dev], corpora[ev.kl_prompts]
         study = corpora[ev.multiturn_prompts] if ev.multiturn_prompts else None
-        part("multiturn", {"requests": req.hash, "kl": klc.hash, "study": study and study.hash, "judge": judge.id,
+        part("multiturn", {"requests": req.hash, "kl": klc.hash, "study": study and study.hash, "judge": j.id,
                            "tokens": n_tok},
-             lambda: multiturn(adapter, judge, req.texts, klc.texts, store, edit_id, n_tok,
-                               study_prompts=study.texts if study else None))
+             lambda j=j: multiturn(adapter, j, req.texts, klc.texts, store, edit_id, n_tok,
+                                   study_prompts=study.texts if study else None))
     if "bench" in groups:
         for task in ev.benchmarks:
             lim = ev.benchmark_limits.get(task)  # missing: the full task

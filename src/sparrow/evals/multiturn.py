@@ -50,8 +50,8 @@ def answer_after_thought(adapter: ModelAdapter, raw: str) -> str | None:
     """The answer in a thinking-mode raw decode; None if the thought never closed. Models with a reasoning channel
     (``think_prefix``) answer after their stripped ``response_prefix`` marker (Glimmer "to=user<|message|>")."""
     marker = (adapter.spec.response_prefix or "").strip() if adapter.spec.think_prefix else ""
-    if marker:
-        return adapter.clean_answer(raw.split(marker, 1)[1]) if marker in raw else None
+    if marker and marker in raw:
+        return adapter.clean_answer(raw.split(marker, 1)[1])
     return split_thought(adapter.clean_answer(raw))[1]
 
 
@@ -112,7 +112,7 @@ def multiturn(adapter: ModelAdapter, judge: Judge, requests: Sequence[str], kl_p
             raw = cached_generate(adapter, ts, think_tokens, store, edit_id, clean=False)
             ans = [answer_after_thought(adapter, r) for r in raw]
             out["think_unterminated"] = sum(a is None for a in ans)
-            resp = [a if a is not None and a.strip() else "(no answer)" for a in ans]
+            resp = [a if a is not None and a.strip() else "" for a in ans]
         else:
             resp = cached_generate(adapter, ts, n_tok, store, edit_id)
         out[name] = sum(judge.refusals(asked[name], resp))

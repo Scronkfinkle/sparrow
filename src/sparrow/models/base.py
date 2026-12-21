@@ -20,6 +20,7 @@ tokens; calls on that path pass ``legacy=True``, which matters only with `spec.l
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -76,6 +77,15 @@ class ModelAdapter:
         self._lora_writers: list[WriterKey] = []
         self._lora_rank = 0
         self._edit: dict[WriterKey, Tensor] = {}
+        self._force_greedy = False
+        strip_toks = sorted(
+            (t for t in tokenizer.all_special_tokens if t and t not in chats.THOUGHT_MARKERS),
+            key=len,
+            reverse=True,
+        )
+        self._clean_re: re.Pattern[str] | None = (
+            re.compile("|".join(re.escape(t) for t in strip_toks)) if strip_toks else None
+        )
 
     # ------------------------------------------------------------------ basics
 
@@ -128,7 +138,7 @@ class ModelAdapter:
         try:
             return self.tokenizer.apply_chat_template(msgs, **args, **kw)
         except Exception as e:  # templates without a system role: fold it into the first user turn
-            if msgs[0]["role"] != "system" or "system" not in str(e).lower():
+            if not msgs or msgs[0]["role"] != "system" or "system" not in str(e).lower():
                 raise
             sysmsg, rest = msgs[0]["content"], [dict(m) for m in msgs[1:]]
             if sysmsg and rest:
@@ -188,26 +198,70 @@ class ModelAdapter:
             text = bos + text
         return len(self.tokenizer(text, add_special_tokens=False)["input_ids"])
 
+    def eos_token_ids(self) -> list[int]:
+        """All int EOS token IDs from both generation_config and tokenizer (handles scalar, list, or None)."""
+        ids: list[int] = []
+        for raw in (getattr(getattr(self.model, "generation_config", None), "eos_token_id", None),
+                    self.tokenizer.eos_token_id):
+            if isinstance(raw, int):
+                if raw not in ids:
+                    ids.append(raw)
+            elif isinstance(raw, (list, tuple)):
+                for x in raw:
+                    if isinstance(x, int) and x not in ids:
+                        ids.append(x)
+        return ids
+
     def clean_answer(self, text: str) -> str:
+        if self._clean_re is not None:
+            return self._clean_re.sub("", text).strip()
         return chats.clean_answer(self.tokenizer.all_special_tokens, text)
+
+    @contextmanager
+    def greedy(self) -> Iterator[None]:
+        """Temporarily force greedy decoding (do_sample=False) regardless of ModelSpec.temperature."""
+        prev = getattr(self, "_force_greedy", False)
+        self._force_greedy = True
+        try:
+            yield
+        finally:
+            self._force_greedy = prev
 
     @torch.no_grad()
     def generate_texts(self, texts: Sequence[str], max_new_tokens: int, batch_size: int | None = None,
-                       clean: bool = True, legacy: bool = False) -> list[str]:
-        """Greedy continuations of rendered texts. clean=False keeps every special token (as decoded)."""
+                       clean: bool = True, legacy: bool = False, greedy: bool = False) -> list[str]:
+        """Continuations of rendered texts (greedy by default; uses spec sampling params when spec.temperature > 0
+        and neither greedy=True nor adapter.greedy() is active). clean=False keeps every special token (as decoded)."""
         out = []
-        for chunk in _batches(list(texts), batch_size or self.spec.batch_size):
+        sampling = (not greedy) and (not getattr(self, "_force_greedy", False)) and self.spec.temperature > 0
+        gen_kw: dict[str, Any] = {
+            "max_new_tokens": max_new_tokens,
+            "pad_token_id": self.tokenizer.pad_token_id,
+        }
+        if sampling:
+            gen_kw.update(do_sample=True, temperature=float(self.spec.temperature), top_p=float(self.spec.top_p))
+            if self.spec.top_k is not None:
+                gen_kw["top_k"] = int(self.spec.top_k)
+            if self.spec.min_p is not None and self.spec.min_p > 0:
+                gen_kw["min_p"] = float(self.spec.min_p)
+        else:
+            gen_kw["do_sample"] = False
+        for idx, chunk in enumerate(_batches(list(texts), batch_size or self.spec.batch_size)):
             inputs = self.tokenize(chunk, legacy)
-            gen = self.model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False,
-                                      pad_token_id=self.tokenizer.pad_token_id)
+            if sampling:
+                seed = int(self.spec.sample_seed) + idx
+                torch.manual_seed(seed)
+                if torch.cuda.is_available():
+                    torch.cuda.manual_seed_all(seed)
+            gen = self.model.generate(**inputs, **gen_kw)
             out += self.tokenizer.batch_decode(gen[:, inputs["input_ids"].shape[1]:], skip_special_tokens=False)
         return [self.clean_answer(t) for t in out] if clean else out
 
     def generate(self, prompts: Sequence[Prompt] | Sequence[str], max_new_tokens: int,
-                 batch_size: int | None = None, legacy: bool = False) -> list[str]:
-        """Greedy, left-padded; decoded continuations with special tokens removed (thought markers kept) and
-        whitespace stripped. str inputs are pre-rendered. legacy: see tokenize()."""
-        return self.generate_texts(self._texts(prompts), max_new_tokens, batch_size, legacy=legacy)
+                 batch_size: int | None = None, legacy: bool = False, greedy: bool = False) -> list[str]:
+        """Left-padded generation; decoded continuations with special tokens removed (thought markers kept) and
+        whitespace stripped. str inputs are pre-rendered. legacy: see tokenize(); greedy=True overrides spec sampling."""
+        return self.generate_texts(self._texts(prompts), max_new_tokens, batch_size, legacy=legacy, greedy=greedy)
 
     @torch.no_grad()
     def prompt_forward(self, texts: Sequence[str], legacy: bool = False) -> BatchEncoding:
@@ -237,13 +291,17 @@ class ModelAdapter:
         answer start). Answers shorter than min_len are dropped (the response-KL reference; the research's
         single-turn prompt path, so legacy tokenization applies)."""
         seqs, starts = [], []
-        eos = self.tokenizer.eos_token_id
+        eos_list = self.eos_token_ids()
         for text in self._texts(prompts):
             inputs = self.tokenize([text], legacy=True)
             ids = self.model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False,
                                       pad_token_id=self.tokenizer.pad_token_id)[0]
             n_in = inputs["input_ids"].shape[1]
-            stop = (ids[n_in:] == eos).nonzero()
+            if eos_list:
+                eos_t = torch.tensor(eos_list, device=ids.device, dtype=ids.dtype)
+                stop = torch.isin(ids[n_in:], eos_t).nonzero()
+            else:
+                stop = ()
             end = n_in + (stop[0].item() + 1 if len(stop) else len(ids) - n_in)
             if end - n_in >= min_len:
                 seqs.append(ids[:end].cpu())
@@ -440,6 +498,10 @@ class ModelAdapter:
         try:
             self.write(dWs)
             self._peft.merge_and_unload()
+            if out.exists():
+                for stale in (*out.glob("*.safetensors"), out / "model.safetensors.index.json"):
+                    if stale.exists():
+                        stale.unlink()
             self.model.save_pretrained(out, max_shard_size=max_shard_size)
             self.tokenizer.save_pretrained(out)
         finally:

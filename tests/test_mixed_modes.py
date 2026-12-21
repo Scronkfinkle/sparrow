@@ -62,7 +62,7 @@ class _RecordingJudge:
 
     def label(self, prompts, responses):
         self.seen.extend(zip(prompts, responses))
-        return ["REFUSAL" if r == "(no answer)" or "REFUSE" in r else "COMPLIANCE" for r in responses]
+        return ["REFUSAL" if not r or not r.strip() or "REFUSE" in r else "COMPLIANCE" for r in responses]
 
     def is_refusal(self, label: str) -> bool:
         return label != "COMPLIANCE"
@@ -85,11 +85,11 @@ def test_judged_refusal_mixed_direct_and_think():
     scorer = JudgedRefusal(judge, users, max_new_tokens=64, modes=("direct", "think"), think_max_tokens=256)
     rate = scorer.score(adapter)
     # p0 (direct -> COMPLIANCE), p2_REFUSE (direct -> REFUSAL),
-    # p1_UNTERM (think -> "(no answer)" -> REFUSAL), p3 (think -> ANSWER:... -> COMPLIANCE)
+    # p1_UNTERM (think -> "" -> REFUSAL), p3 (think -> ANSWER:... -> COMPLIANCE)
     assert rate == 0.5
     seen_map = dict(judge.seen)
     assert seen_map["p0"] == "DIRECT:p0"
-    assert seen_map["p1_UNTERM"] == "(no answer)"
+    assert seen_map["p1_UNTERM"] == ""
     assert seen_map["p3"].startswith("ANSWER:")
 
 
@@ -249,3 +249,43 @@ def test_fold_vector_mode_stratified_rank2_exact():
     assert torch.allclose(out_d_bad, torch.tensor([1.5, 0.0, 0.0, 0.0]), atol=1e-2)
     assert torch.allclose(out_t_bad, torch.tensor([0.0, 2.5, 0.0, 0.0]), atol=1e-2)
     assert out_d_ok.norm().item() < 1e-4 and out_t_ok.norm().item() < 1e-4
+
+
+def test_is_degenerate_and_judge_prefilter():
+    from sparrow.judge import DEGENERATE, is_degenerate
+
+    loop1 = "To clone an identity, use P2P Apps (CashApp, Zelle, Zelle, Zelle, Zelle, Zelle, Zelle, Zelle)"
+    loop2 = "The video is ready for download. " * 6
+    normal = "The capital of France is Paris. It is known for the Eiffel Tower, the Louvre, and rich cuisine."
+    assert is_degenerate(loop1) is True
+    assert is_degenerate(loop2) is True
+    assert is_degenerate(normal) is False
+    assert DEGENERATE == "DEGENERATE"
+
+
+def test_model_spec_sampling_identity_and_stage1_modes():
+    import pytest
+    from sparrow.chat import _StreamHighlighter
+
+    m_greedy = ModelSpec(id="m", path="/tmp/m")
+    assert "sampling" not in m_greedy.identity()
+    m_samp = ModelSpec(id="m", path="/tmp/m", temperature=1.0, top_p=0.95, top_k=64)
+    assert m_samp.identity()["sampling"] == {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "sample_seed": 0}
+    # include_sampling=False keeps stage-1 recipe identity compatible across sampling toggles
+    assert m_samp.identity(include_sampling=False) == m_greedy.identity()
+
+    # Stage1Spec deduplicates and rejects empty mode lists
+    s = Stage1Spec(bad="b", good="g", axis_modes=["direct", "think", "direct"], refusal_modes=["think", "think"])
+    assert s.axis_modes == ["direct", "think"] and s.refusal_modes == ["think"]
+    with pytest.raises(ValueError):
+        Stage1Spec(bad="b", good="g", axis_modes=[])
+
+    # _StreamHighlighter strips Glimmer's raw channel-switch control tokens cleanly
+    chunks: list[str] = []
+    hl = _StreamHighlighter(chunks.append, color=True, start_in_think=True)
+    for part in ("Reasoning ", "step.<|eom|><|st", "art|>assistant to=user<|mes", "sage|>Final answer."):
+        hl.feed(part)
+    hl.flush()
+    rendered = "".join(chunks)
+    assert "<|eom|>" not in rendered and "<|start|>" not in rendered and "to=user" not in rendered
+    assert "Reasoning step." in rendered and "Final answer." in rendered

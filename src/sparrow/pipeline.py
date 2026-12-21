@@ -111,7 +111,7 @@ class JudgedRefusal:
                 raw = adapter.generate_texts(texts, self.think_max_tokens, self.batch_size, clean=False)
                 for r in raw:
                     a = answer_after_thought(adapter, r)
-                    answers.append(a if a is not None and a.strip() else "(no answer)")
+                    answers.append(a if a is not None and a.strip() else "")
             else:
                 answers += adapter.generate([Prompt(u) for u in chunk], self.max_new_tokens, self.batch_size, legacy=True)
         return sum(self.judge.refusals(asked, answers)) / max(1, len(asked))
@@ -660,18 +660,24 @@ class Pipeline:
         """The eval suite for each edit (default `default_eval_edits`). {edit_id: manifest}."""
         from sparrow.evals.suite import GROUPS, load_results, results_path, run_suite
 
-        groups = tuple(groups or GROUPS)
+        groups = tuple(g.strip() for g in (groups or GROUPS) if g and g.strip())
+        bad_groups = sorted(set(groups) - set(GROUPS))
+        if bad_groups:
+            raise ValueError(f"unknown eval groups {bad_groups} (expected subset of {list(GROUPS)})")
+        needs_judge = bool({"refusal", "multiturn"} & set(groups))
         out = {}
         for eid in list(edits) if edits is not None else self.default_eval_edits():
             key = content_hash({"key": self.eval_key(eid), "groups": sorted(groups)})
-            old = self.manifest("eval", key)
+            full_key = content_hash({"key": self.eval_key(eid), "groups": sorted(GROUPS)})
+            old = self.manifest("eval", key) or self.manifest("eval", full_key)
             if old is not None and not force and self.store.exists(results_path(eid)):
                 out[eid] = {**old, "cached": True}
                 continue
             t0 = time.time()
             self.apply(self.materialize(eid))
             try:
-                run_suite(self.project, self.adapter, self.store, eid, judge=self.judge(), corpora=self.corpora,
+                run_suite(self.project, self.adapter, self.store, eid,
+                          judge=self.judge() if needs_judge else None, corpora=self.corpora,
                           groups=groups, force=force)
             finally:
                 self.adapter.clear()

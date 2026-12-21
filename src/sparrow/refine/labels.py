@@ -38,8 +38,15 @@ def answer_item(adapter: ModelAdapter, user: str, answer: str, flag: int, ntok: 
     pt = adapter.render(Prompt(user, system), thinking=thinking)
     mode = int(thinking)
     if thinking:
-        drop = {t for t in (tok.pad_token_id, tok.eos_token_id, tok.bos_token_id) if t is not None}
-        ids = [t for t in adapter.tokenize([answer])["input_ids"][0].tolist() if t not in drop][:ntok]
+        eos_ids = adapter.eos_token_ids() if hasattr(adapter, "eos_token_ids") else (
+            [tok.eos_token_id] if tok.eos_token_id is not None else []
+        )
+        drop = {t for t in (*eos_ids, tok.pad_token_id, tok.bos_token_id) if t is not None}
+        if hasattr(adapter, "_encode_mistral_text") and getattr(adapter, "_is_mistral_common", False):
+            raw_ids = adapter._encode_mistral_text(answer)
+        else:
+            raw_ids = tok(answer, add_special_tokens=False)["input_ids"]
+        ids = [t for t in raw_ids if t not in drop][:ntok]
         return Item(pt + tok.decode(ids, skip_special_tokens=False), adapter.n_tokens(pt) - 1, flag, mode)
     special = set(tok.all_special_ids)
     ids = [t for t in tok(answer, add_special_tokens=False)["input_ids"] if t not in special][:ntok]

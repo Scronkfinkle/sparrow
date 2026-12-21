@@ -57,12 +57,29 @@ class ModelSpec(_Spec):
         default=None, description='Reasoning-channel prefix for models without a thinking flag (Glimmer " to=self<|message|>").')
     reasoning_effort: str | None = Field(
         default=None, description='Optional chat-template reasoning_effort kwarg (e.g. "low", "medium", "high", "xhigh").')
+    temperature: float = Field(
+        default=0.0, ge=0.0, description="Sampling temperature for generation (0 = greedy; >0 = seeded sampling).")
+    top_p: float = Field(default=1.0, gt=0.0, le=1.0, description="Nucleus top-p when temperature > 0.")
+    top_k: int | None = Field(default=None, ge=0, description="Top-k sampling cap when temperature > 0 (None = unset).")
+    min_p: float | None = Field(default=None, ge=0.0, le=1.0, description="Min-p sampling threshold when temperature > 0.")
+    sample_seed: int = Field(default=0, description="Deterministic seed per batch when temperature > 0.")
     legacy_prompt_special_tokens: bool = Field(
         default=False, description="Tokenize the research's single-turn prompt path (stage-1 axis and 'single' fit "
         "rows, search objectives, response-KL reference, judge) with the tokenizer's own special tokens, as the "
         "research did (Glimmer: a doubled BOS). Other paths never add special tokens.")
 
-    def identity(self) -> dict:
+    def sampling_dict(self) -> dict:
+        """Non-greedy sampling parameters (empty dict when temperature == 0)."""
+        if self.temperature <= 0:
+            return {}
+        out: dict = {"temperature": self.temperature, "top_p": self.top_p, "sample_seed": self.sample_seed}
+        if self.top_k is not None:
+            out["top_k"] = self.top_k
+        if self.min_p is not None:
+            out["min_p"] = self.min_p
+        return out
+
+    def identity(self, *, include_sampling: bool = True) -> dict:
         """The fields a model's outputs depend on (edit ids, cache keys). Optional newer fields are listed only
         when set, so the identities of models without them are unchanged."""
         out = {f: getattr(self, f) for f in MODEL_FIELDS}
@@ -70,6 +87,8 @@ class ModelSpec(_Spec):
             out["reasoning_effort"] = self.reasoning_effort
         if self.legacy_prompt_special_tokens:
             out["legacy_prompt_special_tokens"] = True
+        if include_sampling and self.temperature > 0:
+            out["sampling"] = self.sampling_dict()
         return out
 
 
@@ -103,6 +122,8 @@ class JudgeSpec(_Spec):
     model: str = "self"
     mode: Literal["binary", "3way"] = "binary"
     max_new_tokens: int = 16
+    check_degenerate: bool = Field(
+        default=True, description="Pre-filter obvious repetition loops / vocabulary collapse as DEGENERATE (non-compliance).")
 
 
 class Stage1Spec(_Spec):
@@ -146,6 +167,15 @@ class Stage1Spec(_Spec):
     response_kl_prompts: str = "kl_response"
     response_kl_tokens: int = 64
     seed: int = 0
+
+    @model_validator(mode="after")
+    def _validate_modes(self) -> Stage1Spec:
+        for attr in ("axis_modes", "refusal_modes"):
+            vals = list(dict.fromkeys(getattr(self, attr)))
+            if not vals:
+                raise ValueError(f"stage1.{attr} must not be empty")
+            setattr(self, attr, vals)
+        return self
 
 
 class RefineSpec(_Spec):

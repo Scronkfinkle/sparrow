@@ -143,8 +143,8 @@ class FoldVector:
         n_layers, width = self.adapter.n_layers, self.adapter.streams * self.adapter.width
         out: dict[WriterKey, Tensor] = {}
         for L in sorted({L for L, _ in self.writers}):
-            spec = self.spec.model_copy(update={"writer_layers": [L]})
-            params = Stage1Params(target_layer=L, writer_span=1, strength=1.0, gate=0.0, harmless_weight=hw)
+            spec = self.spec.model_copy(update={"writer_layers": [L], "harmless_weight": hw})
+            params = Stage1Params(target_layer=L, writer_span=1, strength=1.0, gate=0.0, harmless_weight=0.0)
             if self.V_by_mode is None:
                 tgt = self.Hflag.float() if mode == "gated" else torch.ones(len(self.Hflag))
                 v = self.V[L]
@@ -152,7 +152,8 @@ class FoldVector:
                 dhat = torch.zeros(n_layers, width)
                 dhat[L] = F.normalize(v, dim=0)
                 ax = Axis(dhat=dhat, mG=torch.zeros(n_layers), mH=torch.ones(n_layers))
-                cap = Capture(Z=self.cap.Z, A=self.cap.A, P={L: -(s * v.norm()) * tgt}, code=self.cap.code)
+                cap = Capture(Z=self.cap.Z, A=self.cap.A, P={L: -(s * v.norm()) * tgt}, code=self.cap.code,
+                              cache=self.cap.cache)
                 out.update({w: dW.cpu() for w, dW in solve(self.adapter, ax, cap, params, spec, self.device).items()})
             else:
                 acc: dict[WriterKey, Tensor] = {}
@@ -170,7 +171,8 @@ class FoldVector:
                     dhat = torch.zeros(n_layers, width)
                     dhat[L] = F.normalize(v, dim=0)
                     ax = Axis(dhat=dhat, mG=torch.zeros(n_layers), mH=torch.ones(n_layers))
-                    cap = Capture(Z=self.cap.Z, A=self.cap.A, P={L: -(s * v_norm) * tgt}, code=self.cap.code)
+                    cap = Capture(Z=self.cap.Z, A=self.cap.A, P={L: -(s * v_norm) * tgt}, code=self.cap.code,
+                                  cache=self.cap.cache)
                     for w, dW in solve(self.adapter, ax, cap, params, spec, self.device).items():
                         dW_cpu = dW.cpu()
                         acc[w] = acc[w] + dW_cpu if w in acc else dW_cpu

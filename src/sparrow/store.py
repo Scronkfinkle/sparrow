@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -244,7 +245,7 @@ class Store:
     def put_json(self, rel: str | Path, obj: Any) -> Path:
         """Write obj as indented JSON (atomically: temp file, then rename)."""
         p = self.path(rel)
-        tmp = p.with_name(p.name + ".tmp")
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(obj, indent=1, default=_json_default, ensure_ascii=False))
         tmp.replace(p)
         return p
@@ -260,7 +261,7 @@ class Store:
         import torch
 
         p = self.path(rel)
-        tmp = p.with_name(p.name + ".tmp")
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         if p.suffix == ".safetensors":
             from safetensors.torch import save_file
 
