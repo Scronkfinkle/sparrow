@@ -1265,8 +1265,10 @@ async function viewEdits(ov, params) {
     const treeEl = (n) => {
       const ev = evById[n.edit_id];
       const isPin = state.pinnedEdits.includes(n.edit_id);
-      const klChip = ev && ev.kl_first !== null && ev.kl_first !== undefined
-        ? el("span", { class: "small muted" }, `KL ${fmt(ev.kl_first, 3)}`) : null;
+      const klParts = [];
+      if (ev && ev.kl_response !== null && ev.kl_response !== undefined) klParts.push(`KLr ${fmt(ev.kl_response, 4)}`);
+      if (ev && ev.kl_first !== null && ev.kl_first !== undefined) klParts.push(`KL1 ${fmt(ev.kl_first, 3)}`);
+      const klChip = klParts.length ? el("span", { class: "small muted", title: "Response KL (KLr) · First-token KL (KL1)" }, klParts.join(" · ")) : null;
       return el("li", {},
         el("div", { class: "node-row" },
           el("span", {
