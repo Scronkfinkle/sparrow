@@ -42,7 +42,19 @@ numbered step scripts. heretic is AGPL and is not a dependency.
    the adapter disabled.
 5. **Search.** Optuna, two objectives:
    - judge refusal rate on a held-out harmful set;
-   - KL: first-token KL on harmless prompts, or response KL.
+   - KL: first-token KL (`kl_first`) on harmless prompts, or response KL (`kl_response`).
+
+   **Why we optimize `kl_response` (KLr) while leading displays/reports with `kl_first` (KL1):**
+   - `kl_first` (KL1) scores only token #1 of harmless replies. It is the standard headline KLD reported across
+     Heretic and the wider abliteration community, so tables and edit chips lead with `KL1` for apples-to-apples
+     comparability.
+   - `kl_response` (KLr) averages per-token KL across the full harmless reply body (up to 64 tokens). Because
+     harmless opening phrasing ("Sure" vs. "Here's") shifts easily even when answer quality is intact, while
+     capability loss (`GSM8K`, reasoning) and repetition loops come from drift deeper in the response, `kl_response`
+     is the more faithful Stage-1 search objective (empirically, lower `KLr` tracks benchmark retention and lower
+     loop degeneration even when two edits have similar or slightly inverted `KL1`).
+   - Best practice: optimize `["refusal", "kl_response"]` in Stage 1, and always compute/report both `kl_first` and
+     `kl_response` in evals and the dashboard.
 
    The search saves its **Pareto frontier as configs, not weights.** Because stage 1 is closed form, a frontier
    point (params + corpus hash + model + settings) re-solves in seconds. Each point stores a fingerprint (per-writer

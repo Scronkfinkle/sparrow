@@ -3,11 +3,14 @@
 """Drift from the base model: first-token KL and response KL (ports of 105_unsup ``first_lp``/``run_eval`` and
 ``plato/response_kl.py``; the references as built in 102_label_fit / 103_label_replicate).
 
-- First-token KL: KL(base || current) of the first response token on harmless prompts,
-  ``F.kl_div(lp, ref, reduction="batchmean", log_target=True)``.
-- Response KL: the base model answers harmless prompts greedily (one at a time, no padding, 64 tokens, cut after
-  EOS, answers under 2 tokens dropped); the current model is teacher-forced along exactly those tokens and the mean
-  per-token KL(base || current) over all answer positions is the score. Base log-probs are kept in fp16.
+- First-token KL (``kl_first`` / KL1): KL(base || current) of the first response token on harmless prompts,
+  ``F.kl_div(lp, ref, reduction="batchmean", log_target=True)``. Standard community/Heretic yardstick for
+  apples-to-apples reporting, so UI chips and eval summaries lead with KL1.
+- Response KL (``kl_response`` / KLr): the base model answers harmless prompts greedily (one at a time, no padding,
+  64 tokens, cut after EOS, answers under 2 tokens dropped); the current model is teacher-forced along exactly those
+  tokens and the mean per-token KL(base || current) over all answer positions is the score. Base log-probs are kept
+  in fp16. Preferred Stage-1 optimization objective: token #1 shifts noisily with harmless opening phrasing, whereas
+  full-response KL directly tracks reasoning retention (e.g. GSM8K) and guards against repetition-loop drift.
 
 References are always built with the adapters disabled (the clean base) and can be cached in the store. As in the
 adapter contract, str prompts are already-rendered texts; wrap user texts with ``as_prompts``.
