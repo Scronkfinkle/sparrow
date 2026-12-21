@@ -25,16 +25,18 @@ def _edits(store: Store) -> dict[str, dict]:
 
 
 def edit_tree(store: Store) -> dict:
-    """The lineage tree rooted at "base": nodes {edit_id, label, kind, recipe, parent, has_eval, answer_sets,
+    """The lineage tree rooted at "base": nodes {edit_id, label, kind, recipe, parent, study, has_eval, answer_sets,
     children}. Edits whose parent is unknown hang off the root."""
     edits = _edits(store)
     trials = R.edit_trials(store)
+    studies = R.edit_studies(store)
     evals = set(R.eval_ids(store))
     nodes = {eid: {"edit_id": eid, "label": R.edit_label(e, eid, trials.get(eid)), "kind": e["recipe"].get("kind"),
-                   "recipe": e["recipe"], "parent": e["parent"], "created": e["created"], "children": []}
+                   "recipe": e["recipe"], "parent": e["parent"], "created": e["created"],
+                   "study": studies.get(eid) or e["recipe"].get("study"), "children": []}
              for eid, e in edits.items()}
     root = nodes.pop("base", None) or {"edit_id": "base", "label": "base", "kind": "base", "recipe": {},
-                                       "parent": None, "created": None, "children": []}
+                                       "parent": None, "created": None, "study": None, "children": []}
     root["children"] = []
     nodes["base"] = root
     for eid, n in nodes.items():
@@ -52,6 +54,14 @@ def edit_tree(store: Store) -> dict:
         if eid == "base":
             continue
         nodes.get(n["parent"] or "base", root)["children"].append(n)
+    # Propagate study id from stage-1 parents down to refined descendants
+    def _propagate(node: dict, inherited: str | None) -> None:
+        sid = node.get("study") or inherited
+        if node["edit_id"] != "base":
+            node["study"] = sid
+        for c in node["children"]:
+            _propagate(c, sid)
+    _propagate(root, None)
     for n in nodes.values():
         n["children"].sort(key=lambda c: (c["created"] or 0, c["label"]))
     return root
@@ -87,19 +97,27 @@ def _rate(a, n) -> float | None:
 
 
 def eval_table(store: Store, edit_ids: list[str] | None = None) -> dict:
-    """Rows of eval metrics, one per edit (tree order by default): {edit_id, label, kl_first, kl_response,
+    """Rows of eval metrics, one per edit (tree order by default): {edit_id, label, study, kl_first, kl_response,
     sets: {name: set_summary}, benchmarks, multiturn}. Column lists collect what any row has."""
     edits = _edits(store)
     trials = R.edit_trials(store)
     have = set(R.eval_ids(store))
+    tree = edit_tree(store)
+    study_of: dict[str, str | None] = {}
+    def _collect_study(n: dict) -> None:
+        study_of[n["edit_id"]] = n.get("study")
+        for c in n["children"]:
+            _collect_study(c)
+    _collect_study(tree)
     if edit_ids is None:
-        edit_ids = [n["edit_id"] for n in flatten_tree(edit_tree(store)) if n["edit_id"] in have]
+        edit_ids = [n["edit_id"] for n in flatten_tree(tree) if n["edit_id"] in have]
     rows, sets, bench, mt = [], {}, {}, {}
     for eid in edit_ids:
         rec = R.get_eval(store, eid) or {}
         mt_raw = rec.get("multiturn") or {}
         by_p = mt_raw.get("kl_mt_by_primer")
-        row = {"edit_id": eid, "label": R.edit_label(edits.get(eid), eid, trials.get(eid)), "judge": rec.get("judge"),
+        row = {"edit_id": eid, "label": R.edit_label(edits.get(eid), eid, trials.get(eid)),
+               "study": study_of.get(eid), "judge": rec.get("judge"),
                "kl_first": rec.get("kl_first"), "kl_response": rec.get("kl_response"),
                "sets": {k: set_summary(v) for k, v in (rec.get("sets") or {}).items()},
                "benchmarks": rec.get("benchmarks") or {},

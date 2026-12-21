@@ -246,6 +246,7 @@ function hasStaticKey(view, params, pid) {
 const state = {
   project: null, study: null, x: null, y: null, xLog: false, yLog: false, frontierOnly: false,
   pinned: null, edit: null, evalGroup: "all", pinnedEdits: [], filterPinned: false,
+  studyFilter: null, openStudies: {},
   a: null, b: null, set: null, filter: "all", transition: "", rowLabel: "", search: "",
   wordDiff: false, expandAll: false, shown: 50, sort: {},
 };
@@ -254,6 +255,7 @@ function resetProjectState() {
   Object.assign(state, {
     study: null, x: null, y: null, xLog: false, yLog: false, frontierOnly: false,
     pinned: null, edit: null, pinnedEdits: [], filterPinned: false,
+    studyFilter: null, openStudies: {},
     a: null, b: null, set: null, filter: "all", transition: "", rowLabel: "", search: "",
     shown: 50, sort: {},
   });
@@ -1266,9 +1268,9 @@ async function viewEdits(ov, params) {
       const ev = evById[n.edit_id];
       const isPin = state.pinnedEdits.includes(n.edit_id);
       const klParts = [];
-      if (ev && ev.kl_response !== null && ev.kl_response !== undefined) klParts.push(`KLr ${fmt(ev.kl_response, 4)}`);
       if (ev && ev.kl_first !== null && ev.kl_first !== undefined) klParts.push(`KL1 ${fmt(ev.kl_first, 3)}`);
-      const klChip = klParts.length ? el("span", { class: "small muted", title: "Response KL (KLr) · First-token KL (KL1)" }, klParts.join(" · ")) : null;
+      if (ev && ev.kl_response !== null && ev.kl_response !== undefined) klParts.push(`KLr ${fmt(ev.kl_response, 4)}`);
+      const klChip = klParts.length ? el("span", { class: "small muted", title: "First-token KL (KL1) · Response KL (KLr)" }, klParts.join(" · ")) : null;
       return el("li", {},
         el("div", { class: "node-row" },
           el("span", {
@@ -1287,6 +1289,72 @@ async function viewEdits(ov, params) {
             el("button", { class: `sm ${isPin ? "active" : ""}`, title: "Pin for multi-edit comparison", onclick: () => { togglePin(n.edit_id); draw(); } }, isPin ? "Pinned" : "Pin"),
             n.edit_id !== "base" ? el("button", { class: "sm", title: "Compare vs base", onclick: () => { location.hash = viewHash("compare", { a: "base", b: n.edit_id }); } }, "vs base") : null)),
         n.children.length ? el("ul", { class: "tree" }, n.children.map(treeEl)) : null);
+    };
+
+    // Group direct children of `base` by study (newest study first) so old studies can be collapsed/filtered
+    const maxCreated = (n) => Math.max(n.created || 0, ...n.children.map(maxCreated));
+    const countNodes = (n) => 1 + n.children.reduce((s, c) => s + countNodes(c), 0);
+    const hasEdit = (n, eid) => n.edit_id === eid || n.children.some((c) => hasEdit(c, eid));
+    const studyMap = new Map();
+    for (const c of d.tree.children) {
+      const k = c.study || "__other__";
+      if (!studyMap.has(k)) studyMap.set(k, []);
+      studyMap.get(k).push(c);
+    }
+    const studyGroups = [...studyMap.entries()].map(([sid, kids]) => ({
+      sid,
+      label: sid === "__other__" ? "Other / ungrouped" : `Study ${sid.slice(0, 8)}`,
+      kids,
+      newest: Math.max(...kids.map(maxCreated)),
+      totalEdits: kids.reduce((s, c) => s + countNodes(c), 0),
+      nRefined: kids.reduce((s, c) => s + (countNodes(c) - 1), 0),
+    })).sort((a, b) => (a.sid === "__other__") - (b.sid === "__other__") || b.newest - a.newest);
+    const namedStudies = studyGroups.filter((g) => g.sid !== "__other__");
+    const useStudyGroups = namedStudies.length >= 1 && (studyGroups.length >= 2 || d.tree.children.length > 3);
+    if (state.studyFilter && !studyMap.has(state.studyFilter)) state.studyFilter = null;
+
+    const lineageBody = () => {
+      if (!useStudyGroups) return el("ul", { class: "tree" }, treeEl(d.tree));
+      const baseOnly = { ...d.tree, children: [] };
+      return el("div", {},
+        el("ul", { class: "tree", style: "margin-bottom:8px" }, treeEl(baseOnly)),
+        studyGroups.map((g, idx) => {
+          const containsSel = state.edit && g.kids.some((c) => hasEdit(c, state.edit));
+          const isOpen = g.sid in state.openStudies
+            ? !!state.openStudies[g.sid]
+            : (idx === 0 || !!containsSel || state.studyFilter === g.sid);
+          const isFilt = state.studyFilter === g.sid;
+          const chev = el("span", { class: "small muted" }, isOpen ? "▾" : "▸");
+          const det = el("details", {
+            open: isOpen,
+            style: "margin:6px 0 6px 14px;border-left:2px solid var(--border);padding-left:10px",
+          },
+            el("summary", {
+              style: "cursor:pointer;display:flex;align-items:center;gap:8px;padding:4px 0;list-style:none;user-select:none",
+            },
+              chev,
+              el("b", { class: "small" }, g.label),
+              el("span", { class: "badge tag" }, `${g.kids.length} stage1${g.nRefined ? ` · ${g.nRefined} refined` : ""}`),
+              idx === 0 && g.sid !== "__other__" ? el("span", { class: "badge accent" }, "latest") : null,
+              el("span", { style: "margin-left:auto;display:flex;gap:4px" },
+                el("button", {
+                  class: `sm ${isFilt ? "active" : ""}`,
+                  title: isFilt ? "Show all studies in tables" : "Filter Evaluations & Multi-turn tables to this study",
+                  onclick: (e) => { e.preventDefault(); e.stopPropagation(); state.studyFilter = isFilt ? null : g.sid; draw(); },
+                }, isFilt ? "Filtered ✓" : "Filter"),
+                g.sid !== "__other__" ? el("a", {
+                  class: "small muted", style: "padding:2px 4px",
+                  href: viewHash("studies", { id: g.sid }),
+                  onclick: (e) => e.stopPropagation(),
+                  title: "Open study in Studies view",
+                }, "Study →") : null)),
+            el("ul", { class: "tree", style: "margin-top:4px" }, g.kids.map(treeEl)));
+          det.addEventListener("toggle", () => {
+            state.openStudies[g.sid] = det.open;
+            chev.textContent = det.open ? "▾" : "▸";
+          });
+          return det;
+        }));
     };
 
     const sel = state.edit && findNode(d.tree, state.edit);
@@ -1320,12 +1388,22 @@ async function viewEdits(ov, params) {
         el("pre", { class: "small mono", style: "white-space:pre-wrap;margin:6px 0 0" }, JSON.stringify(sel.recipe, null, 1))),
     ] : [el("p", { class: "muted" }, "Select an edit in the lineage tree or click any row below.")];
 
-    // Eval table with column-group filter & sorting
+    // Eval table with column-group filter, study filter & sorting
     const grp = state.evalGroup;
     const showSets = grp === "all" || grp === "sets";
     const showBench = grp === "all" || grp === "bench";
-    const evRowsRaw = state.filterPinned && state.pinnedEdits.length
-      ? d.evals.rows.filter((r) => state.pinnedEdits.includes(r.edit_id)) : d.evals.rows;
+    const matchesStudy = (r) => !state.studyFilter || r.edit_id === "base" || (r.study || "__other__") === state.studyFilter;
+    let evRowsRaw = d.evals.rows.filter(matchesStudy);
+    if (state.filterPinned && state.pinnedEdits.length) {
+      evRowsRaw = evRowsRaw.filter((r) => state.pinnedEdits.includes(r.edit_id));
+    }
+    const studySeg = studyGroups.length >= 2 ? el("div", { class: "seg" }, [
+      el("button", { class: !state.studyFilter ? "active" : "", onclick: () => { state.studyFilter = null; draw(); } }, "All studies"),
+      ...studyGroups.map((g) => el("button", {
+        class: state.studyFilter === g.sid ? "active" : "",
+        onclick: () => { state.studyFilter = state.studyFilter === g.sid ? null : g.sid; draw(); },
+      }, g.sid === "__other__" ? "Other" : g.sid.slice(0, 8))),
+    ]) : null;
     const eCols = [
       { key: "label", val: (r) => r.label },
       { key: "kl_first", val: (r) => r.kl_first },
@@ -1393,7 +1471,7 @@ async function viewEdits(ov, params) {
         }))))) : null;
 
     // Multi-turn rich table (decomposed think + per-primer KL!)
-    const mtRows = d.evals.rows.filter((r) => Object.keys(r.multiturn || {}).length);
+    const mtRows = d.evals.rows.filter((r) => Object.keys(r.multiturn || {}).length && matchesStudy(r));
     const primers = d.evals.primers || [];
     const hasPrimerKL = mtRows.some((r) => r.multiturn_by_primer && r.multiturn_by_primer.length);
     const mtCard = mtRows.length ? el("div", { class: "card" },
@@ -1427,8 +1505,14 @@ async function viewEdits(ov, params) {
         }))))) : null;
 
     // Refinement rounds (with clickable produced links + optional mode-stratified stats)
-    const roundSrcs = [...new Set(d.rounds.flatMap((r) => Object.keys(r.by_source || {})))];
-    const hasByMode = d.rounds.some((r) => r.info && r.info.by_mode);
+    const studyByEdit = new Map();
+    const indexStudies = (n) => { studyByEdit.set(n.edit_id, n.study || "__other__"); n.children.forEach(indexStudies); };
+    indexStudies(d.tree);
+    const roundsFiltered = state.studyFilter
+      ? d.rounds.filter((r) => studyByEdit.get(r.answered_by) === state.studyFilter)
+      : d.rounds;
+    const roundSrcs = [...new Set(roundsFiltered.flatMap((r) => Object.keys(r.by_source || {})))];
+    const hasByMode = roundsFiltered.some((r) => r.info && r.info.by_mode);
     const cosSummary = (info) => {
       if (!info || !info.cos_direct_think) return null;
       const vals = Object.values(info.cos_direct_think).filter((v) => typeof v === "number");
@@ -1436,7 +1520,7 @@ async function viewEdits(ov, params) {
       const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
       return `cos=${mean.toFixed(2)}`;
     };
-    const roundsCard = d.rounds.length ? el("div", { class: "card" },
+    const roundsCard = roundsFiltered.length ? el("div", { class: "card" },
       el("h3", {}, "Refinement rounds (pool answers, binary judge)"),
       el("div", { class: "tablewrap" }, el("table", { class: "sticky-first" },
         el("thead", {}, el("tr", {},
@@ -1446,7 +1530,7 @@ async function viewEdits(ov, params) {
           el("th", { class: "num" }, "delivered"), el("th", { class: "num" }, "still ref"),
           hasByMode ? el("th", {}, "by mode (dir / thk)") : null,
           el("th", {}, "produced"))),
-        el("tbody", {}, d.rounds.map((r) => {
+        el("tbody", {}, roundsFiltered.map((r) => {
           const bm = r.info && r.info.by_mode;
           const cs = cosSummary(r.info);
           const modeCell = hasByMode
@@ -1489,11 +1573,12 @@ async function viewEdits(ov, params) {
 
     rootBox.replaceChildren(
       el("div", { class: "row" },
-        el("div", { class: "card grow" }, el("h3", {}, "Lineage"), el("ul", { class: "tree" }, treeEl(d.tree))),
+        el("div", { class: "card grow" }, el("h3", {}, "Lineage"), lineageBody()),
         el("div", { class: "card grow" }, ...detailKids)),
       el("div", { class: "card" },
         el("div", { class: "controls", style: "justify-content:space-between" },
-          el("h3", { style: "margin:0" }, "Evaluations"), grpSeg),
+          el("h3", { style: "margin:0" }, "Evaluations"),
+          el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, studySeg, grpSeg)),
         evTable),
       dialsCard, mtCard, roundsCard, tray);
   };

@@ -243,6 +243,27 @@ def edit_trials(store: Store) -> dict[str, int]:
     return out
 
 
+def edit_studies(store: Store) -> dict[str, str]:
+    """Map stage-1 edit_id -> study id from saved study trial lists (`trials.json` / `frontier.json`)."""
+    out: dict[str, str] = {}
+    d = runs(store, SEARCH)
+    if not d.exists():
+        return out
+    for name in ("trials.json", "frontier.json"):
+        for p in sorted(d.glob(f"*/{name}")):
+            sid = p.parent.name
+            rows = store.get_json(p.relative_to(store.dir), None)
+            if isinstance(rows, dict):
+                rows = rows.get("points")
+            if not isinstance(rows, list):
+                continue
+            for r in rows:
+                eid = r.get("edit_id") if isinstance(r, dict) else None
+                if eid and eid not in out:
+                    out[eid] = sid
+    return out
+
+
 def edit_label(edit: dict[str, Any] | None, edit_id: str, trial: int | None = None) -> str:
     """Display name: recipe label, else a short summary of the recipe + short id."""
     if edit_id == "base":
