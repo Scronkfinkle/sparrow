@@ -248,11 +248,14 @@ def axis(project: ProjectOpt = Path("."), force: ForceOpt = False) -> None:
 @app.command()
 def search(project: ProjectOpt = Path("."),
            trials: Annotated[int | None, typer.Option("--trials", "-n", help="Completed trials wanted.")] = None,
+           worker: Annotated[int | None, typer.Option("--worker", help="Parallel worker id (0, 1, ...) for multi-GPU search.")] = None,
+           cache_capture: Annotated[bool, typer.Option("--cache-capture", help="Persist Stage-1 capture tensor to disk so sibling workers reuse it.")] = False,
            force: ForceOpt = False) -> None:
     """Stage 1: run or resume the Optuna study; saves the Pareto frontier as configs."""
     pipe = _pipeline(project)
+    pipe.cache_capture = cache_capture
     try:
-        rec = pipe.search(trials, force=force)
+        rec = pipe.search(trials, force=force, worker=worker)
     except _study_locked() as e:
         _fail(e)
     console.print(f"search: {_cached(rec)} ({rec['outputs']['n_complete']} trials, study {rec['outputs']['study']})")

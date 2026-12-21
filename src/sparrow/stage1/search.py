@@ -239,38 +239,51 @@ def study_lock(store: Store, key: str) -> Iterator[None]:
 
 
 def search(project: Project, adapter: ModelAdapter, store: Store, scorers: Mapping[str, RefusalScorer | KLScorer],
-           session: Stage1Session | None = None, n_trials: int | None = None) -> Frontier:
+           session: Stage1Session | None = None, n_trials: int | None = None,
+           worker: int | None = None) -> Frontier:
     """Run (or resume) the stage-1 study up to `n_trials` completed trials (default spec.n_trials); returns the
     Pareto frontier, also saved as ``runs/search/<study>/frontier.json``. scorers: objective name -> scorer.
 
-    One process per study (StudyLocked otherwise). The TPE sampler is seeded with seed + the number of trials the
-    study already has, so a fresh study samples exactly as before and a resumed one does not repeat its trials."""
+    One process per study by default (StudyLocked otherwise). Pass `worker` (0, 1, ...) to run multiple GPU workers
+    concurrently against the same JournalStorage study with `constant_liar=True`."""
     s = project.stage1
     missing = [o for o in s.objectives if o not in scorers]
     if missing:
         raise ValueError(f"no scorer for objectives {missing}")
     session = session or Stage1Session(project, adapter, store)
     key = study_key(project, session)
+    if worker is not None:
+        return _search(project, adapter, store, scorers, session, key, n_trials, worker=worker)
     with study_lock(store, key):
         return _search(project, adapter, store, scorers, session, key, n_trials)
 
 
 def _search(project: Project, adapter: ModelAdapter, store: Store, scorers: Mapping[str, RefusalScorer | KLScorer],
-            session: Stage1Session, key: str, n_trials: int | None) -> Frontier:
+            session: Stage1Session, key: str, n_trials: int | None, worker: int | None = None) -> Frontier:
     s = project.stage1
     storage = _storage(store, key)
     study = optuna.create_study(study_name=key, storage=storage, load_if_exists=True,
                                 directions=["minimize"] * len(s.objectives))
-    study.sampler = optuna.samplers.TPESampler(n_startup_trials=s.n_startup_trials, seed=s.seed + len(study.trials))
-    for t in study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.RUNNING,)):
-        log.warning("stage-1 study %s: trial %d was left running, marking it failed", key, t.number)
-        storage.set_trial_state_values(t._trial_id, optuna.trial.TrialState.FAIL)
+    if worker is None:
+        study.sampler = optuna.samplers.TPESampler(n_startup_trials=s.n_startup_trials, seed=s.seed + len(study.trials))
+        for t in study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.RUNNING,)):
+            log.warning("stage-1 study %s: trial %d was left running, marking it failed", key, t.number)
+            storage.set_trial_state_values(t._trial_id, optuna.trial.TrialState.FAIL)
+    else:
+        study.sampler = optuna.samplers.TPESampler(
+            n_startup_trials=s.n_startup_trials,
+            seed=s.seed + int(worker) * 1000 + len(study.trials),
+            constant_liar=True,
+        )
     run = store.run_dir("search", key)
-    store.put_json(run.relative_to(store.dir) / "study.json",
-                   {"study": key, "stage1": session.recipe, "objectives": list(s.objectives),
-                    "search": {f: getattr(s, f) for f in SEARCH_FIELDS}, "targets": session.targets,
-                    "writers": [list(w) for w in session.writers]})
-    remaining = (n_trials or s.n_trials) - len(trials(study))
+    meta_rel = run.relative_to(store.dir) / "study.json"
+    if worker is None or not store.exists(meta_rel):
+        store.put_json(meta_rel,
+                       {"study": key, "stage1": session.recipe, "objectives": list(s.objectives),
+                        "search": {f: getattr(s, f) for f in SEARCH_FIELDS}, "targets": session.targets,
+                        "writers": [list(w) for w in session.writers]})
+    target_n = n_trials or s.n_trials
+    remaining = target_n - len(trials(study))
     if remaining > 0:
         session.capture()
         adapter.install_lora(session.writers, s.lora_rank)
@@ -291,7 +304,11 @@ def _search(project: Project, adapter: ModelAdapter, store: Store, scorers: Mapp
             log.info("trial %d %s -> %s", trial.number, params, values)
             return tuple(values[o] for o in s.objectives)
 
-        study.optimize(objective, n_trials=remaining)
+        if worker is None:
+            study.optimize(objective, n_trials=remaining)
+        else:
+            while len(trials(study)) < target_n:
+                study.optimize(objective, n_trials=1)
     points = trials(study)
     frontier = Frontier.from_points(points, s.objectives, study=key, recipe=session.recipe)
     edges = frontier_edge_warnings(frontier, ranges_from_spec(s, session.targets))

@@ -315,7 +315,7 @@ class Pipeline:
                 out[o] = ResponseKL(users, s.response_kl_tokens, self.store)
         return out
 
-    def search(self, n_trials: int | None = None, force: bool = False) -> dict:
+    def search(self, n_trials: int | None = None, force: bool = False, worker: int | None = None) -> dict:
         """Run or resume the stage-1 study up to n_trials completed trials; skipped if it already has them."""
         n = n_trials or self.project.stage1.n_trials
         key = self.search_key()
@@ -325,7 +325,7 @@ class Pipeline:
             return {**old, "cached": True}
         t0 = time.time()
         self.axis()
-        frontier = stage1_search(self.project, self.adapter, self.store, self.scorers(), self.session, n)
+        frontier = stage1_search(self.project, self.adapter, self.store, self.scorers(), self.session, n, worker=worker)
         # Cache frontier stage-1 dWs while the capture is already in RAM so chat/refine/eval/export load in <1s.
         if self._session is not None and self._session._capture is not None:
             for p in frontier.points:
