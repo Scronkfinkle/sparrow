@@ -224,16 +224,36 @@ class StudyLocked(RuntimeError):
 
 
 @contextmanager
-def study_lock(store: Store, key: str) -> Iterator[None]:
-    """Exclusive lock on a study folder (``runs/search/<study>/lock``) for one process; StudyLocked if held."""
-    path = store.run_dir("search", key) / "lock"
-    with open(path, "w") as f:
+def study_lock(store: Store, key: str, worker: int | None = None) -> Iterator[None]:
+    """Lock a study folder (``runs/search/<study>/lock``).
+
+    Single-worker runs (``worker is None``) acquire an exclusive ``LOCK_EX`` on ``lock``.
+    Multi-worker runs acquire a shared ``LOCK_SH`` on ``lock`` (so sibling workers coexist while still signaling
+    liveness to observers and blocking single-worker runs) plus an exclusive ``LOCK_EX`` on ``lock.<worker>``.
+    """
+    run = store.run_dir("search", key)
+    path = run / "lock"
+    mode = fcntl.LOCK_EX if worker is None else fcntl.LOCK_SH
+    with open(path, "a+") as f:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, mode | fcntl.LOCK_NB)
         except BlockingIOError:
             raise StudyLocked(f"stage-1 study {key} is being run by another process (lock {path})") from None
         try:
-            yield
+            if worker is None:
+                yield
+            else:
+                wpath = run / f"lock.{int(worker)}"
+                with open(wpath, "a+") as wf:
+                    try:
+                        fcntl.flock(wf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        raise StudyLocked(
+                            f"stage-1 study {key} worker {worker} is already running (lock {wpath})") from None
+                    try:
+                        yield
+                    finally:
+                        fcntl.flock(wf, fcntl.LOCK_UN)
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -252,10 +272,8 @@ def search(project: Project, adapter: ModelAdapter, store: Store, scorers: Mappi
         raise ValueError(f"no scorer for objectives {missing}")
     session = session or Stage1Session(project, adapter, store)
     key = study_key(project, session)
-    if worker is not None:
+    with study_lock(store, key, worker=worker):
         return _search(project, adapter, store, scorers, session, key, n_trials, worker=worker)
-    with study_lock(store, key):
-        return _search(project, adapter, store, scorers, session, key, n_trials)
 
 
 def _search(project: Project, adapter: ModelAdapter, store: Store, scorers: Mapping[str, RefusalScorer | KLScorer],

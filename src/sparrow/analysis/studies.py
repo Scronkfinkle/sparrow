@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import math
 import threading
+import time
 from pathlib import Path
 
 from ..stage1.frontier import RANGE_FIELDS, edge_hits
@@ -64,6 +66,29 @@ def _load(path: Path, objective_names: list[str] | None) -> dict:
     return {"name": study.study_name, "directions": directions, "objectives": list(names), "trials": trials}
 
 
+_STALE_JOURNAL_S = 3600.0
+
+
+def study_is_active(journal_path: Path) -> bool:
+    """True if a search process currently holds the study's lock file (or, for lockless journals, it was written recently)."""
+    lock_path = journal_path.parent / "lock"
+    if lock_path.exists():
+        try:
+            with open(lock_path, "rb") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(f, fcntl.LOCK_UN)
+                return False
+        except OSError:
+            return False
+    try:
+        return (time.time() - journal_path.stat().st_mtime) < _STALE_JOURNAL_S
+    except OSError:
+        return False
+
+
 def load_study(store: Store, study: str) -> dict:
     """{"study", "name", "directions", "objectives", "trials": [...], "meta"}; cached on the journal's size and mtime."""
     path = R.journal_path(store, study).resolve()
@@ -76,7 +101,11 @@ def load_study(store: Store, study: str) -> dict:
         hit = (key, _load(path, meta.get("objectives")))
         with _lock:
             _cache[path] = hit
-    return {"study": study, **hit[1], "meta": meta}
+    data = hit[1]
+    trials = data["trials"]
+    if any(t["state"] == "RUNNING" for t in trials) and not study_is_active(path):
+        trials = [{**t, "state": "INTERRUPTED"} if t["state"] == "RUNNING" else t for t in trials]
+    return {"study": study, **data, "trials": trials, "meta": meta}
 
 
 def _last_updated(trials: list[dict]) -> str | None:

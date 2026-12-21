@@ -211,6 +211,43 @@ def test_search_lock(tiny_qwen3, tmp_path):
         pass
 
 
+def test_worker_lock_and_stale_running_detection(tmp_path):
+    from optuna.storages import JournalStorage
+    from optuna.storages.journal import JournalFileBackend
+    import optuna
+    from sparrow.analysis.studies import frontier_table, list_studies, load_study, study_is_active
+
+    store = Store(tmp_path)
+    key = "deadstudy"
+    run = store.run_dir("search", key)
+    jl = run / "journal.log"
+    st = optuna.create_study(study_name=key, storage=JournalStorage(JournalFileBackend(str(jl))),
+                             directions=["minimize", "minimize"])
+    st.ask()  # leaves trial 0 in RUNNING state
+    store.put_json(f"runs/search/{key}/study.json", {"study": key, "objectives": ["refusal", "kl_first"]})
+
+    # Multi-worker shared lock: worker 0 + worker 1 coexist, duplicate worker 0 blocked, single-worker blocked
+    with study_lock(store, key, worker=0):
+        assert study_is_active(jl)
+        assert load_study(store, key)["trials"][0]["state"] == "RUNNING"
+        assert frontier_table(store, key)["n_running"] == 1
+        with study_lock(store, key, worker=1):
+            assert study_is_active(jl)
+            with pytest.raises(StudyLocked):
+                with study_lock(store, key, worker=0):
+                    pass
+            with pytest.raises(StudyLocked):
+                with study_lock(store, key):
+                    pass
+
+    # Once all locks release, orphaned RUNNING trial is reported as INTERRUPTED (n_running == 0)
+    assert not study_is_active(jl)
+    assert load_study(store, key)["trials"][0]["state"] == "INTERRUPTED"
+    assert frontier_table(store, key)["n_running"] == 0
+    assert frontier_table(store, key)["running"] == []
+    assert list_studies(store)[0]["n_running"] == 0
+
+
 def search_study_key(project, ad, store):
     from sparrow.stage1.search import Stage1Session, study_key
 
