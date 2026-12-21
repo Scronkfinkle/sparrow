@@ -139,6 +139,8 @@ def round_settings(project: Project, adapter: ModelAdapter, k: int) -> dict:
     if r.think_share > 0:
         out["think_share"] = r.think_share
         out["think_answer_tokens"] = r.think_answer_tokens
+        if r.think_share < 1.0:
+            out["mode_stratified"] = True
     return out
 
 
@@ -310,10 +312,41 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
     def item(i: int, flag: int):
         return answer_item(adapter, users[i], answers[i], flag, spec.ntok, thinking=tmask[i])
 
-    V = label_vector(adapter, [item(i, 1) for i in pos], [item(i, 1) for i in neg], band)
+    mixed = 0.0 < spec.think_share < 1.0
+    V_by_mode: dict[int, dict[int, Tensor]] | None = None
+    if mixed:
+        pos_by = {0: [i for i in pos if not tmask[i]], 1: [i for i in pos if tmask[i]]}
+        neg_by = {0: [i for i in neg if not tmask[i]], 1: [i for i in neg if tmask[i]]}
+        info["by_mode"] = {
+            "direct": {"delivered_now": len(pos_by[0]), "refused_now": len(neg_by[0])},
+            "think": {"delivered_now": len(pos_by[1]), "refused_now": len(neg_by[1])},
+        }
+        V_by_mode = {}
+        for m in (0, 1):
+            if pos_by[m] and neg_by[m]:
+                V_by_mode[m] = label_vector(adapter, [item(i, 1) for i in pos_by[m]], [item(i, 1) for i in neg_by[m]], band)
+        if not V_by_mode:
+            info["skipped"] = f"no mode has both delivered and refused prompts: {info['by_mode']}"
+            store.put_json(f"{rd}/info.json", info)
+            return info
+        V = {L: sum(vm[L] for vm in V_by_mode.values()) / len(V_by_mode) for L in band}
+        info["v_norm_by_mode"] = {
+            ("direct" if m == 0 else "think"): {str(L): float(vm[L].norm()) for L in band}
+            for m, vm in V_by_mode.items()
+        }
+        if 0 in V_by_mode and 1 in V_by_mode:
+            info["cos_direct_think"] = {
+                str(L): float(torch.nn.functional.cosine_similarity(V_by_mode[0][L], V_by_mode[1][L], dim=0))
+                for L in band
+            }
+            log.info("round %d stratified: by_mode=%s cos(v_dir, v_thk)=%s",
+                     len(parent.parts), info["by_mode"],
+                     {k: round(v, 3) for k, v in info["cos_direct_think"].items()})
+    else:
+        V = label_vector(adapter, [item(i, 1) for i in pos], [item(i, 1) for i in neg], band)
     info["v_norm"] = {str(L): float(V[L].norm()) for L in band}
     s1 = project.stage1
-    fv = FoldVector(adapter, V, [item(i, int(e)) for i, e in enumerate(ever)], spec=s1)
+    fv = FoldVector(adapter, V, [item(i, int(e)) for i, e in enumerate(ever)], spec=s1, V_by_mode=V_by_mode)
     info["rows"] = fv.n_rows
     info["fingerprint"] = {}
     for s in scales:
@@ -321,6 +354,8 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
         store.put_tensor(f"{rd}/dW_{ids[s]}.pt", dW)
         info["fingerprint"][ids[s]] = _fingerprint(dW)
     store.put_tensor(f"{rd}/V.pt", V)
+    if V_by_mode is not None:
+        store.put_tensor(f"{rd}/V_by_mode.pt", V_by_mode)
     store.put_json(f"{rd}/info.json", info)
     return info
 

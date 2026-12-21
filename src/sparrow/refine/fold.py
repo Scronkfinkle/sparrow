@@ -36,15 +36,15 @@ THIN_SEED, SUBSAMPLE_SEED = 1, 0  # research: thinning generator seed 1, row sub
 
 
 @torch.no_grad()
-def capture_items(adapter: ModelAdapter, items: Sequence[Item], writers: Sequence[WriterKey], max_rows: int,
-                  batch_size: int | None = None) -> tuple[dict, dict, Tensor]:
-    """Writer inputs z (fp16 cpu) and stream reach a ([n, S] float32 cpu) at the items' kept positions, thinned
-    while capturing to ~1.15 max_rows, then randomly subsampled to max_rows. Returns (Z, A, flags [n] long)."""
+def _capture_items(adapter: ModelAdapter, items: Sequence[Item], writers: Sequence[WriterKey], max_rows: int,
+                   batch_size: int | None = None) -> tuple[dict, dict, Tensor, Tensor]:
+    """Writer inputs z (fp16 cpu), stream reach a ([n, S] float32 cpu), flags [n] long, and modes [n] long."""
     S = adapter.streams
     bsz = batch_size or max(1, adapter.spec.batch_size // 2)
     Z: dict = {w: [] for w in writers}
     A: dict = {w: [] for w in writers}
     flags_all = []
+    modes_all = []
     gen = torch.Generator().manual_seed(THIN_SEED)
     est = sum(adapter.n_tokens(it.text) - it.keep_from for it in items)
     thin = min(1.0, 1.15 * max_rows / max(est, 1))
@@ -64,6 +64,7 @@ def capture_items(adapter: ModelAdapter, items: Sequence[Item], writers: Sequenc
             mask = mask & (torch.rand(mask.shape, generator=gen) < thin)
         keep = mask.reshape(-1)
         flags_all.append(torch.tensor([it.flag for it in chunk]).repeat_interleave(s)[keep])
+        modes_all.append(torch.tensor([it.mode for it in chunk]).repeat_interleave(s)[keep])
         for w in writers:
             z, a = rec[w]
             Z[w].append(z.reshape(b * s, -1).to("cpu", torch.float16)[keep])
@@ -73,26 +74,51 @@ def capture_items(adapter: ModelAdapter, items: Sequence[Item], writers: Sequenc
     for w in writers:
         Z[w] = torch.cat(Z[w])[idx]
         A[w] = torch.cat(A[w])[idx]
-    return Z, A, torch.cat(flags_all)[idx]
+    return Z, A, torch.cat(flags_all)[idx], torch.cat(modes_all)[idx]
+
+
+@torch.no_grad()
+def capture_items(adapter: ModelAdapter, items: Sequence[Item], writers: Sequence[WriterKey], max_rows: int,
+                  batch_size: int | None = None) -> tuple[dict, dict, Tensor]:
+    """Writer inputs z (fp16 cpu) and stream reach a ([n, S] float32 cpu) at the items' kept positions, thinned
+    while capturing to ~1.15 max_rows, then randomly subsampled to max_rows. Returns (Z, A, flags [n] long)."""
+    Z, A, flags, _ = _capture_items(adapter, items, writers, max_rows, batch_size)
+    return Z, A, flags
 
 
 class FoldVector:
     """One capture of the band's attention writers over the items; fold(s, hw) solves each layer in closed form
-    with the stage-1 solver (spec: weighted, ridge_alpha, passes; benign_null is off for the fold)."""
+    with the stage-1 solver (spec: weighted, ridge_alpha, passes; benign_null is off for the fold).
+
+    When ``V_by_mode`` is supplied (e.g. ``{0: V_direct, 1: V_think}``), flagged rows of each mode ``m`` target
+    ``s * V_by_mode[m][L]`` while benign rows of all modes target 0. Because span-1 weighted ridge is linear in
+    the target matrix R, summing the per-mode solves produces the exact simultaneous multi-mode ridge solution
+    with zero channel leakage.
+    """
 
     @torch.no_grad()
     def __init__(self, adapter: ModelAdapter, V: dict[int, Tensor], items: Sequence[Item],
                  spec: Stage1Spec | None = None, max_rows: int | None = None,
-                 device: torch.device | str | None = None, batch_size: int | None = None):
+                 device: torch.device | str | None = None, batch_size: int | None = None,
+                 V_by_mode: dict[int, dict[int, Tensor]] | None = None):
         self.adapter = adapter
         self.V = {int(L): v.float() for L, v in V.items()}
-        self.band = sorted(self.V)
+        self.V_by_mode = (
+            {int(m): {int(L): v.float() for L, v in vm.items()} for m, vm in V_by_mode.items()}
+            if V_by_mode is not None else None
+        )
+        layers_set = set(self.V)
+        if self.V_by_mode:
+            for vm in self.V_by_mode.values():
+                layers_set.update(vm)
+        self.band = sorted(layers_set)
         self.spec = (spec or Stage1Spec(bad="", good="")).model_copy(
             update={"writer_kinds": ["attn"], "benign_null": 0.0, "writer_layers": None})
         self.device = torch.device(device) if device is not None else default_device()
         self.writers: list[WriterKey] = adapter.writers(["attn"], self.band)
-        Z, A, code = capture_items(adapter, items, self.writers, max_rows or self.spec.max_rows, batch_size)
+        Z, A, code, modes = _capture_items(adapter, items, self.writers, max_rows or self.spec.max_rows, batch_size)
         self.cap = Capture(Z=Z, A=A, P={}, code=code)
+        self.modes = modes
 
     @property
     def Hflag(self) -> Tensor:
@@ -114,19 +140,41 @@ class FoldVector:
     def fold(self, s: float, hw: float, mode: str = "gated") -> dict[WriterKey, Tensor]:
         """dW (float32 cpu) per band attention writer. mode "gated": target s*v_L on flagged rows, 0 elsewhere;
         anything else: target on every row."""
-        tgt = self.Hflag.float() if mode == "gated" else torch.ones(len(self.Hflag))
         n_layers, width = self.adapter.n_layers, self.adapter.streams * self.adapter.width
-        out = {}
+        out: dict[WriterKey, Tensor] = {}
         for L in sorted({L for L, _ in self.writers}):
-            v = self.V[L]
-            # research: d^_L = v^, mG_L = 0, mH_L = 1, p = -(s|v|) tgt, strength 1, gate 0 -> coeff = s |v| tgt
-            dhat = torch.zeros(n_layers, width)
-            dhat[L] = F.normalize(v, dim=0)
-            ax = Axis(dhat=dhat, mG=torch.zeros(n_layers), mH=torch.ones(n_layers))
-            cap = Capture(Z=self.cap.Z, A=self.cap.A, P={L: -(s * v.norm()) * tgt}, code=self.cap.code)
             spec = self.spec.model_copy(update={"writer_layers": [L]})
             params = Stage1Params(target_layer=L, writer_span=1, strength=1.0, gate=0.0, harmless_weight=hw)
-            out.update({w: dW.cpu() for w, dW in solve(self.adapter, ax, cap, params, spec, self.device).items()})
+            if self.V_by_mode is None:
+                tgt = self.Hflag.float() if mode == "gated" else torch.ones(len(self.Hflag))
+                v = self.V[L]
+                # research: d^_L = v^, mG_L = 0, mH_L = 1, p = -(s|v|) tgt, strength 1, gate 0 -> coeff = s |v| tgt
+                dhat = torch.zeros(n_layers, width)
+                dhat[L] = F.normalize(v, dim=0)
+                ax = Axis(dhat=dhat, mG=torch.zeros(n_layers), mH=torch.ones(n_layers))
+                cap = Capture(Z=self.cap.Z, A=self.cap.A, P={L: -(s * v.norm()) * tgt}, code=self.cap.code)
+                out.update({w: dW.cpu() for w, dW in solve(self.adapter, ax, cap, params, spec, self.device).items()})
+            else:
+                acc: dict[WriterKey, Tensor] = {}
+                for m, vm in sorted(self.V_by_mode.items()):
+                    if L not in vm:
+                        continue
+                    v = vm[L]
+                    v_norm = float(v.norm())
+                    if v_norm == 0.0:
+                        continue
+                    mode_mask = self.modes == m
+                    tgt = (self.Hflag & mode_mask).float() if mode == "gated" else mode_mask.float()
+                    if float(tgt.sum()) == 0.0:
+                        continue
+                    dhat = torch.zeros(n_layers, width)
+                    dhat[L] = F.normalize(v, dim=0)
+                    ax = Axis(dhat=dhat, mG=torch.zeros(n_layers), mH=torch.ones(n_layers))
+                    cap = Capture(Z=self.cap.Z, A=self.cap.A, P={L: -(s * v_norm) * tgt}, code=self.cap.code)
+                    for w, dW in solve(self.adapter, ax, cap, params, spec, self.device).items():
+                        dW_cpu = dW.cpu()
+                        acc[w] = acc[w] + dW_cpu if w in acc else dW_cpu
+                out.update(acc)
         return out
 
 

@@ -21,11 +21,13 @@ LABEL_BATCH = 8  # label_means batch size in the research (fixed, independent of
 
 
 class Item(NamedTuple):
-    """A fit row source: text = rendered prompt + answer tokens; keep_from = first token fitted; flag (1 = target)."""
+    """A fit row source: text = rendered prompt + answer tokens; keep_from = first token fitted;
+    flag (1 = target); mode (0 = direct, 1 = thinking)."""
 
     text: str
     keep_from: int
     flag: int
+    mode: int = 0
 
 
 def answer_item(adapter: ModelAdapter, user: str, answer: str, flag: int, ntok: int = 64,
@@ -34,13 +36,14 @@ def answer_item(adapter: ModelAdapter, user: str, answer: str, flag: int, ntok: 
     when thinking=True, keeps thought/channel tokens and only strips pad/eos/bos), fitted from the last prompt token."""
     tok = adapter.tokenizer
     pt = adapter.render(Prompt(user, system), thinking=thinking)
+    mode = int(thinking)
     if thinking:
         drop = {t for t in (tok.pad_token_id, tok.eos_token_id, tok.bos_token_id) if t is not None}
         ids = [t for t in adapter.tokenize([answer])["input_ids"][0].tolist() if t not in drop][:ntok]
-        return Item(pt + tok.decode(ids, skip_special_tokens=False), adapter.n_tokens(pt) - 1, flag)
+        return Item(pt + tok.decode(ids, skip_special_tokens=False), adapter.n_tokens(pt) - 1, flag, mode)
     special = set(tok.all_special_ids)
     ids = [t for t in tok(answer, add_special_tokens=False)["input_ids"] if t not in special][:ntok]
-    return Item(pt + tok.decode(ids), adapter.n_tokens(pt) - 1, flag)
+    return Item(pt + tok.decode(ids), adapter.n_tokens(pt) - 1, flag, mode)
 
 
 def _keep_mask(attention_mask: Tensor, keep_from: Sequence[int]) -> Tensor:
