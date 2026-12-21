@@ -396,9 +396,13 @@ class Pipeline:
     # ------------------------------------------------------------------ refine
     def refine_key(self, point: FrontierPoint, rounds: int) -> str:
         users, _ = pool_texts(self.project, self.corpora)
-        return content_hash({"v": PIPELINE_VERSION, "point": point.edit_id, "rounds": rounds,
-                             "refine": self.project.refine, "pool": content_hash(users), "judge": self._judge_spec(),
-                             "subject": self._subject()})
+        payload = {"v": PIPELINE_VERSION, "point": point.edit_id, "rounds": rounds,
+                   "refine": self.project.refine, "pool": content_hash(users), "judge": self._judge_spec(),
+                   "subject": self._subject()}
+        r = self.project.refine
+        if r is not None and 0.0 < r.think_share < 1.0:
+            payload["mode_stratified"] = True
+        return content_hash(payload)
 
     def refine(self, points: Iterable[int] | None = None, rounds: int | None = None, force: bool = False) -> dict:
         """Refinement rounds from each point (trial numbers; default the selection). {trial: manifest}."""
