@@ -45,6 +45,8 @@ class ModelSpec(_Spec):
 
     id: str = ""
     path: str
+    base_model: str | None = Field(
+        default=None, description="Optional canonical Hugging Face repo id (e.g. 'org/model') for model cards when `path` is local.")
     response_prefix: str | None = Field(
         default=None, description='Appended after the generation prompt (Qwen4 "</think>", Glimmer " to=user<|message|>").')
     add_bos: bool = Field(default=False, description="Tokenize with the BOS token (Gemma, for lm-eval benchmarks).")

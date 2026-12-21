@@ -370,14 +370,43 @@ def chat(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id, prefix
 @app.command()
 def export(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id or unique prefix.")],
            out: Annotated[Path, typer.Option("--out", "-o", help="Output model folder.")],
-           project: ProjectOpt = Path("."), force: ForceOpt = False) -> None:
-    """Merge an edit into a full model folder (original configs and tokenizer kept)."""
+           project: ProjectOpt = Path("."), force: ForceOpt = False,
+           base_model: Annotated[str | None, typer.Option("--base-model", help="Base HF repo id for README.md frontmatter.")] = None,
+           title: Annotated[str | None, typer.Option("--title", help="Model card title override.")] = None,
+           license_id: Annotated[str | None, typer.Option("--license", help="License override for README.md frontmatter.")] = None,
+           card: Annotated[bool, typer.Option("--card/--no-card", help="Write a Hugging Face README.md model card.")] = True) -> None:
+    """Merge an edit into a full model folder (original configs, tokenizer, and HF model card)."""
     pipe = _pipeline(project)
     try:
-        rec = pipe.export(resolve_edit(pipe.store, edit), out, force=force)
+        rec = pipe.export(resolve_edit(pipe.store, edit), out, force=force,
+                          base_model=base_model, title=title, license_id=license_id, write_card=card)
     except (LookupError, ValueError, *_rebuild_errors()) as e:
         _fail(e)
     console.print(f"export: {_cached(rec)} -> {rec['outputs']['out']}")
+
+
+@app.command()
+def card(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id or unique prefix.")],
+         out: Annotated[Path | None, typer.Option("--out", "-o", help="Write README.md here (omit to print to stdout).")] = None,
+         project: ProjectOpt = Path("."),
+         base_model: Annotated[str | None, typer.Option("--base-model", help="Base HF repo id for frontmatter (overrides model.base_model).")] = None,
+         title: Annotated[str | None, typer.Option("--title", help="Model card title override.")] = None,
+         license_id: Annotated[str | None, typer.Option("--license", help="License override for frontmatter.")] = None) -> None:
+    """Generate a Hugging Face README.md model card for an edit (never loads the model)."""
+    from sparrow.models.card import render_model_card
+
+    proj, store = open_project(project)
+    try:
+        eid = resolve_edit(store, edit)
+        md = render_model_card(store, proj, eid, base_model=base_model, title=title, license_id=license_id)
+    except (LookupError, ValueError) as e:
+        _fail(e)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, encoding="utf-8")
+        console.print(f"wrote model card for {eid[:10]} -> {out}")
+    else:
+        print(md)
 
 
 @app.command()

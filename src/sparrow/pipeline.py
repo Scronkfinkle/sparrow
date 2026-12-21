@@ -687,9 +687,12 @@ class Pipeline:
         return out
 
     # ------------------------------------------------------------------ export
-    def export(self, edit_id: str, out: Path | str | None = None, force: bool = False) -> dict:
+    def export(self, edit_id: str, out: Path | str | None = None, force: bool = False,
+               base_model: str | None = None, title: str | None = None, license_id: str | None = None,
+               write_card: bool = True) -> dict:
         """The edit merged into a full model folder (original configs kept), with ``sparrow_edit.json`` (recipe
-        lineage, provenance). Skipped if the folder already holds this edit."""
+        lineage, provenance) and a Hugging Face ``README.md`` model card (unless ``write_card=False``). Skipped if
+        the folder already holds this edit."""
         if edit_id == BASE:
             raise ValueError("base is the unmodified checkpoint; nothing to export")
         out = Path(out) if out is not None else self.project.root / "exports" / edit_id
@@ -708,7 +711,18 @@ class Pipeline:
         marker.write_text(json.dumps({"edit_id": edit_id, "model": self.project.subject.id,
                                       "base": self.project.subject.path, "lineage": lineage,
                                       "provenance": provenance()}, indent=1, default=str))
-        return self._record("export", key, {"edit_id": edit_id}, {"out": str(out)}, t0)
+        outputs: dict[str, Any] = {"out": str(out)}
+        if write_card:
+            from sparrow.models.card import render_model_card
+
+            card_path = out / "README.md"
+            card_path.write_text(
+                render_model_card(self.store, self.project, edit_id, base_model=base_model, title=title,
+                                  license_id=license_id),
+                encoding="utf-8",
+            )
+            outputs["card"] = str(card_path)
+        return self._record("export", key, {"edit_id": edit_id}, outputs, t0)
 
     # ------------------------------------------------------------------ whole recipe / status
     def run(self, n_trials: int | None = None, rules: Sequence[str] | None = None, rounds: int | None = None,
