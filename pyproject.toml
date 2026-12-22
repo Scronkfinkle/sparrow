@@ -7,12 +7,13 @@ license-files = ["LICENSE", "NOTICE"]
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "torch", "transformers>=5.26", "peft>=0.21", "optuna>=5.0", "pydantic>=2.13",
+    "torch", "transformers>=5.26", "accelerate", "peft>=0.21", "optuna>=5.0", "pydantic>=2.13",
     "huggingface_hub", "prompt_toolkit", "rich", "pandas", "pyarrow", "datasets", "safetensors", "numpy", "typer",
 ]
 
 [project.optional-dependencies]
 bench = ["lm-eval[hf]>=0.4"]
+dev = ["pytest", "ruff"]
 
 [project.scripts]
 sparrow = "sparrow.cli:main"

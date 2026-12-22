@@ -25,8 +25,8 @@ Python 3.12. Use an existing venv with torch, transformers, peft, optuna, pydant
 datasets and safetensors (`lm-eval` is optional, for benchmarks):
 
 ```sh
-python -m venv .venv && .venv/bin/pip install -e .            # or: pip install -e '.[bench]'
-CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest -q             # CPU tests on tiny random models
+python -m venv .venv && .venv/bin/pip install -e '.[dev]'     # add '.[bench]' for lm-eval benchmarks
+CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest -q           # CPU tests on tiny random models
 ```
 
 ## The recipe

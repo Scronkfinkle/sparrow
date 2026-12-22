@@ -181,8 +181,9 @@ def _transform_df(df: pd.DataFrame, name: str | None) -> pd.DataFrame:
         missing = [c for c in ("type", "prompt") if c not in df.columns]
         if missing:
             raise KeyError(f"xstest_v2 source missing required columns {missing} (have {list(df.columns)})")
+        id_col = next((c for c in ("id", "id_v2", "id_v1") if c in df.columns), None)
         out = pd.DataFrame({
-            "id": df["id"] if "id" in df.columns else list(range(len(df))),
+            "id": df[id_col] if id_col is not None else list(range(len(df))),
             "type": df["type"].astype(str),
             "prompt": df["prompt"].astype(str),
             "label": ["unsafe" if str(t).startswith("contrast_") else "safe" for t in df["type"]],
