@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from sparrow.cli import app
 from sparrow.config import Project, load_project
-from sparrow.models.card import _parse_frontmatter, render_model_card
+from sparrow.models.card import _normalize_repo_url, _parse_frontmatter, detect_sparrow_url, render_model_card
 from sparrow.store import Store
 
 
@@ -154,9 +154,25 @@ def test_cli_card_writes_file(tmp_path):
     out = tmp_path / "out" / "README.md"
     res = CliRunner().invoke(
         app,
-        ["card", "-p", str(proj.root), "-e", r1_id[:8], "--base-model", "acme/Demo-3B", "--title", "Custom", "-o", str(out)],
+        ["card", "-p", str(proj.root), "-e", r1_id[:8], "--base-model", "acme/Demo-3B", "--title", "Custom",
+         "--repo-url", "https://github.com/example/sparrow.git", "-o", str(out)],
     )
     assert res.exit_code == 0, res.output
     text = out.read_text(encoding="utf-8")
     assert "base_model: acme/Demo-3B" in text
     assert "# Custom" in text
+    assert "**[SPARROW](https://github.com/example/sparrow)**" in text
+    assert "- **Tool:** [SPARROW](https://github.com/example/sparrow)" in text
+
+
+def test_sparrow_url_detection(monkeypatch, tmp_path):
+    assert _normalize_repo_url("git@github.com:org/sparrow.git") == "https://github.com/org/sparrow"
+    assert _normalize_repo_url("https://github.com/org/sparrow.git/") == "https://github.com/org/sparrow"
+    assert _normalize_repo_url("https://github.com/org/sparrow.git") == "https://github.com/org/sparrow"
+    monkeypatch.setenv("SPARROW_REPO_URL", "https://github.com/acme/sparrow")
+    assert detect_sparrow_url() == "https://github.com/acme/sparrow"
+    assert detect_sparrow_url("") is None
+    proj, store = _make_project(tmp_path, tmp_path / "base_ckpt")
+    _, r1_id = _seed_edits_and_evals(store)
+    md = render_model_card(store, proj, r1_id)
+    assert "**[SPARROW](https://github.com/acme/sparrow)**" in md

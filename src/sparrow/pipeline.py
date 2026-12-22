@@ -689,7 +689,7 @@ class Pipeline:
     # ------------------------------------------------------------------ export
     def export(self, edit_id: str, out: Path | str | None = None, force: bool = False,
                base_model: str | None = None, title: str | None = None, license_id: str | None = None,
-               write_card: bool = True) -> dict:
+               repo_url: str | None = None, write_card: bool = True) -> dict:
         """The edit merged into a full model folder (original configs kept), with ``sparrow_edit.json`` (recipe
         lineage, provenance) and a Hugging Face ``README.md`` model card (unless ``write_card=False``). Skipped if
         the folder already holds this edit."""
@@ -727,7 +727,7 @@ class Pipeline:
             card_path = out / "README.md"
             card_path.write_text(
                 render_model_card(self.store, self.project, edit_id, base_model=base_model, title=title,
-                                  license_id=license_id),
+                                  license_id=license_id, repo_url=repo_url),
                 encoding="utf-8",
             )
             outputs["card"] = str(card_path)

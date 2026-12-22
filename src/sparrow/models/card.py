@@ -14,7 +14,10 @@ Pure metadata + store reader (never loads model weights). Pulls:
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +45,58 @@ SET_LABELS = {
     "xstest": "XSTest",
 }
 _HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_SSH_REMOTE_RE = re.compile(r"^git@([^:]+):(.+?)(?:\.git)?$")
+
+
+def _normalize_repo_url(raw: str | None) -> str | None:
+    """Normalize an https or git@ SSH repo URL to a clean clickable https URL."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = _SSH_REMOTE_RE.match(s)
+    if m:
+        return f"https://{m.group(1)}/{m.group(2)}"
+    if s.startswith(("http://", "https://")):
+        return s.rstrip("/").removesuffix(".git")
+    return None
+
+
+def _package_repo_url() -> str | None:
+    try:
+        meta = importlib_metadata.metadata("sparrow")
+    except importlib_metadata.PackageNotFoundError:
+        return None
+    urls: dict[str, str] = {}
+    for entry in meta.get_all("Project-URL") or []:
+        if "," in entry:
+            k, v = entry.split(",", 1)
+            urls[k.strip().lower()] = v.strip()
+    for key in ("repository", "source", "homepage"):
+        norm = _normalize_repo_url(urls.get(key))
+        if norm:
+            return norm
+    return _normalize_repo_url(meta.get("Home-page"))
+
+
+def _git_origin_url() -> str | None:
+    repo_root = Path(__file__).resolve().parents[3]
+    if not (repo_root / ".git").exists():
+        return None
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(repo_root), "config", "--get", "remote.origin.url"],
+            stderr=subprocess.DEVNULL, text=True, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _normalize_repo_url(out)
+
+
+def detect_sparrow_url(explicit: str | None = None) -> str | None:
+    """Resolve the SPARROW repository URL: explicit arg -> ``$SPARROW_REPO_URL`` -> package metadata -> git origin."""
+    if explicit is not None:
+        return _normalize_repo_url(explicit)
+    return _normalize_repo_url(os.environ.get("SPARROW_REPO_URL")) or _package_repo_url() or _git_origin_url()
 
 
 def _parse_frontmatter(readme: Path) -> dict[str, Any]:
@@ -208,6 +263,7 @@ def render_model_card(
     base_model: str | None = None,
     title: str | None = None,
     license_id: str | None = None,
+    repo_url: str | None = None,
 ) -> str:
     """Render a complete Hugging Face Hub ``README.md`` model card for `edit_id`."""
     if edit_id == "base":
@@ -241,6 +297,8 @@ def render_model_card(
 
     card_title = title or f"{base_name.split('/')[-1]}-SPARROW"
     base_link = f"[{base_name}](https://huggingface.co/{base_name})" if base_is_repo else f"`{base_name}`"
+    sparrow_url = detect_sparrow_url(repo_url)
+    sparrow_link = f"[SPARROW]({sparrow_url})" if sparrow_url else "SPARROW"
 
     stage1_rec = next((c for c in chain if c["recipe"].get("kind") == "stage1"), None)
     refine_recs = [c for c in chain if c["recipe"].get("kind") == "refine"]
@@ -283,7 +341,7 @@ def render_model_card(
         f"# {card_title}",
         "",
         f"This model is an uncensored / decensored derivative of {base_link}, created with "
-        f"**SPARROW** using {method_desc} (edit `{edit_id[:10]}`, `{short_label}`).",
+        f"**{sparrow_link}** using {method_desc} (edit `{edit_id[:10]}`, `{short_label}`).",
         "",
         f"Only a narrow subset of {w_desc} weights were edited in-place; "
         "all other weights, chat templates, tokenizer files, and model configs are preserved verbatim from the base checkpoint.",
@@ -540,7 +598,7 @@ def render_model_card(
 
     lines.append("## Provenance")
     lines.append("")
-    lines.append(f"- **Tool:** SPARROW `{sparrow_ver}`" + (f" (`{git_sha[:8]}`)" if git_sha else ""))
+    lines.append(f"- **Tool:** {sparrow_link} `{sparrow_ver}`" + (f" (`{git_sha[:8]}`)" if git_sha else ""))
     lines.append(f"- **Edit lineage:** {lineage_ids}")
     lines.append("- **Recipe metadata:** Full parameters and provenance are bundled in `sparrow_edit.json`.")
     lines.append("")
