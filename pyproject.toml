@@ -23,7 +23,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-sparrow = ["dash/static/*", "examples/*.toml"]
+sparrow = ["dash/static/*", "examples/*.toml", "data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

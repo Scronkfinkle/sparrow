@@ -3,8 +3,8 @@
 """Corpora: loading prompt lists from local files, hashing, leakage checks and the scrub hook.
 
 Sources (never the network):
-- a parquet file, or a folder with ``<config>/<split>.parquet`` (the layout of the clean copies in
-  ``~/plato_research/data``, e.g. ``extremes108/harmful/default/train.parquet``, ``JBB-Behaviors/behaviors/harmful.parquet``);
+- a parquet file, or a folder with ``<config>/<split>.parquet`` (the layout produced by ``sparrow fetch-data``,
+  e.g. ``extremes108/harmful/default/train.parquet``, ``JBB-Behaviors/behaviors/harmful.parquet``);
 - other local HF-datasets folders (``datasets.load_dataset`` on the path, or ``load_from_disk`` for saved datasets);
 - ``.jsonl`` (objects with the column, or bare strings), ``.json`` (a list), ``.txt`` (one prompt per non-empty line).
 
@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import CorpusSpec, Project
+from .config import CorpusSpec, Project, expand_path
 from .store import content_hash
 
 # Port of plato_research/scripts/purge_csam.py PATTERN.
@@ -176,9 +176,7 @@ def _field(rec, c: str, path: Path):
 
 def read_source(spec: CorpusSpec, root: Path | None = None) -> tuple[list[str], list | None]:
     """Texts (and labels) of a source-backed spec after split slicing, before any filtering."""
-    path = Path(spec.source).expanduser()
-    if not path.is_absolute() and root is not None:
-        path = root / path
+    path = expand_path(spec.source, root)
     cols = [spec.column] + ([spec.label_column] if spec.label_column else [])
     texts: list = []
     labels: list = []
@@ -273,7 +271,7 @@ class Corpora:
     def __getitem__(self, name: str) -> Corpus:
         if name not in self.project.corpora:
             raise KeyError(f"unknown corpus {name!r}")
-        return load_corpus(self.project.corpora[name], self.project.corpora, self.project.root, self._memo)
+        return load_corpus(self.project.corpora[name], self.project.corpora, self.project.corpus_root, self._memo)
 
     def __contains__(self, name: str) -> bool:
         return name in self.project.corpora

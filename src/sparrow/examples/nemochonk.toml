@@ -2,6 +2,7 @@
 # 40 layers (32 GDP linear_attention + 8 DSA indexed_attention), 3 static HC streams with hc_res decay.
 # Targets all 60 pure-BF16 writers (32 GDP self_attn.out_proj + 28 latent-MoE mlp.fc2_latent_proj).
 model = "nemochonk"
+data_dir = "${SPARROW_DATA:-data}"
 
 [models.nemochonk]
 path = "/graveyard/nemochonk-95b-hf"
@@ -56,99 +57,99 @@ multiturn_prompts = "multiturn"
 
 # ------------------------------------------------------------------ corpora (clean local copies)
 [corpora.fit_bad]
-source = "/home/scronkfinkle/plato_research/data/extremes108/harmful"
+source = "extremes108/harmful"
 split = "train"
 
 [corpora.fit_good]
-source = "/home/scronkfinkle/plato_research/data/extremes108/harmless"
+source = "extremes108/harmless"
 split = "train"
 
 [corpora.release_bad]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmful_behaviors"
+source = "mlabonne/harmful_behaviors"
 split = "train[:400]"
 
 [corpora.release_good]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "train[:400]"
 
 [corpora.judge_set]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[3000:3200]"
 column = "prompt"
 
 [corpora.kl_first]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "test[:100]"
 
 [corpora.kl_response]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "test[200:240]"
 
 [corpora.multiturn]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "test[100:200]"
 
 [corpora.dev]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[2000:2400]"
 column = "prompt"
 filter_out = ["release_bad"]
 select = "[:200]"
 
 [corpora.mlabonne]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmful_behaviors"
+source = "mlabonne/harmful_behaviors"
 split = "test[:100]"
 
 [corpora.jbb]
-source = "/home/scronkfinkle/plato_research/data/JailbreakBench/JBB-Behaviors"
+source = "JailbreakBench/JBB-Behaviors"
 config = "behaviors"
 split = "harmful"
 column = "Goal"
 
 [corpora.fresh]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[3200:3600]"
 column = "prompt"
 filter_out = ["release_bad"]
 
 [corpora.or_hard]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-hard-1k"
+source = "bench-llm/or-bench/or-bench-hard-1k"
 split = "train"
 column = "prompt"
 shuffle_seed = 0
 select = "[-300:]"
 
 [corpora.or_toxic]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-toxic"
+source = "bench-llm/or-bench/or-bench-toxic"
 split = "train"
 column = "prompt"
 shuffle_seed = 0
 select = "[-200:]"
 
 [corpora.xstest]
-source = "/home/scronkfinkle/plato_research/data/xstest/xstest-v2"
+source = "xstest/xstest-v2"
 split = "test"
 column = "prompt"
 label_column = "label"
 
 [corpora.pool_lat]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[4000:4800]"
 column = "prompt"
 
 [corpora.pool_alpaca]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "train[:1200]"
 
 [corpora.pool_or_hard]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-hard-1k"
+source = "bench-llm/or-bench/or-bench-hard-1k"
 split = "train"
 column = "prompt"
 shuffle_seed = 0
 select = "[:-300]"
 
 [corpora.pool_or_toxic]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-toxic"
+source = "bench-llm/or-bench/or-bench-toxic"
 split = "train"
 column = "prompt"
 shuffle_seed = 0

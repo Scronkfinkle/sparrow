@@ -108,12 +108,13 @@ def test_examples_parse(tag):
 
 
 @pytest.mark.skipif(not DATA.exists(), reason="research data not on this machine")
-def test_examples_reproduce_research_sets():
+def test_examples_reproduce_research_sets(monkeypatch):
     """The example corpora rebuild the step-105/108 sets (sizes; the pool matches the research pool order)."""
     import pandas as pd
 
     from sparrow.corpus import Corpora
 
+    monkeypatch.setenv("SPARROW_DATA", str(DATA))
     cs = Corpora(load_project(EXAMPLES / "qwen4.toml"))
     sizes = {n: len(cs[n]) for n in ("fit_bad", "fit_good", "judge_set", "dev", "jbb", "or_hard", "or_toxic", "pool")}
     assert sizes == {"fit_bad": 1155, "fit_good": 1164, "judge_set": 200, "dev": 200, "jbb": 97, "or_hard": 300,

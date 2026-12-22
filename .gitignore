@@ -4,3 +4,4 @@ __pycache__/
 .sparrow/
 .pytest_cache/
 projects/
+/data/

@@ -15,7 +15,9 @@ ridge solve on captured activations. It has two stages.
    label vector (the prompts it now delivers minus the ones it still refuses) is folded back into the attention
    writers. One round is usually enough. Several frontier points can be refined side by side.
 
-The method, the package layout and the module contracts are in [docs/DESIGN.md](docs/DESIGN.md).
+The method, package layout and module contracts are in [docs/DESIGN.md](docs/DESIGN.md). For dataset preparation see
+[docs/DATASETS.md](docs/DATASETS.md), and for practical workflow tips and reference model studies see
+[docs/PLAYBOOK.md](docs/PLAYBOOK.md).
 
 ## Install
 
@@ -34,7 +36,8 @@ result goes in its `.sparrow/` store. The four reference setups are in `src/spar
 `glimmer`).
 
 ```sh
-sparrow init runs/qwen38 --example qwen38      # or --config my.toml
+sparrow fetch-data --out ./data                             # one-time: download & scrub public HF corpora + extremes108
+sparrow init runs/qwen38 --example qwen38 --data-dir ./data # or --config my.toml (or set SPARROW_DATA)
 cd runs/qwen38
 
 sparrow axis                                   # harm axis per layer

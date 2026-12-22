@@ -2,7 +2,8 @@
 # Copyright 2026 the SPARROW authors
 """The ``sparrow`` command line: the recipe's stages over one project folder (``sparrow.toml`` + ``.sparrow/``).
 
-    sparrow init DIR [--example qwen4 | --config FILE]
+    sparrow fetch-data [--out DIR] [--check]
+    sparrow init DIR [--example qwen4 | --config FILE] [--data-dir DIR]
     sparrow axis | search [--trials N] | frontier [--select RULE] [--points 3,5] | refine [--points 3,5,7] [--rounds N]
     sparrow eval [--edit ID ... | --all] | export --edit ID --out DIR | run
     sparrow dash [--port P] [--export FILE.html] | import-plato --tag qwen4 | status
@@ -206,12 +207,67 @@ def _main(verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug l
                         handlers=[RichHandler(console=console, show_path=False)], force=True)
 
 
+def _set_toml_data_dir(text: str, data_dir: str) -> str:
+    """Replace an existing top-level ``data_dir = ...`` line, or insert one before the first ``[section]``."""
+    import re
+
+    escaped = data_dir.replace("\\", "\\\\").replace('"', '\\"')
+    line = f'data_dir = "{escaped}"'
+    m = re.search(r'(?m)^data_dir\s*=\s*.*$', text)
+    if m:
+        return text[:m.start()] + line + text[m.end():]
+    sec = re.search(r'(?m)^\[', text)
+    if sec:
+        return text[:sec.start()] + line + "\n\n" + text[sec.start():]
+    return line + "\n" + text
+
+
+@app.command("fetch-data")
+def fetch_data(
+    out: Annotated[Path | None, typer.Option("--out", "-o", help="Target data folder (default: $SPARROW_DATA or ./data).")] = None,
+    only: Annotated[list[str] | None, typer.Option("--only", help="Fetch only specific dataset key(s) (repeatable).")] = None,
+    skip_extremes: Annotated[bool, typer.Option("--skip-extremes", help="Skip building extremes108 from the SHA-256 manifest.")] = False,
+    check: Annotated[bool, typer.Option("--check", help="Offline verification only: check splits exist and have 0 flagged rows.")] = False,
+    force: ForceOpt = False,
+) -> None:
+    """Download & scrub SPARROW's public Hugging Face datasets (and reconstruct extremes108) into a local folder."""
+    from sparrow.data import default_data_dir, fetch_datasets, verify_data_dir
+
+    target = out if out is not None else default_data_dir()
+    try:
+        rows = (verify_data_dir(target, check_extremes=not skip_extremes)
+                if check else fetch_datasets(target, only=only, include_extremes=not skip_extremes, force=force))
+    except (ValueError, FileNotFoundError, KeyError, OSError) as e:
+        _fail(e)
+
+    t = Table(title=f"SPARROW datasets ({target.resolve()})")
+    for c in ("dataset", "split", "rows", "scrubbed", "status", "detail"):
+        t.add_column(c, justify="right" if c in ("rows", "scrubbed") else "left")
+    bad = False
+    for r in rows:
+        if r.status in ("missing", "flagged", "error"):
+            bad = True
+            st = f"[red]{r.status}[/red]"
+        elif r.status in ("fetched", "built", "ok"):
+            st = f"[green]{r.status}[/green]"
+        else:
+            st = f"[dim]{r.status}[/dim]"
+        t.add_row(r.key, r.split, str(r.n_rows), str(r.n_scrubbed), st, r.detail)
+    console.print(t)
+    if bad:
+        raise typer.Exit(1)
+    if not check:
+        console.print(f"ready: pass [bold]--data-dir {target.resolve()}[/bold] to `sparrow init`, "
+                      f"or export [bold]SPARROW_DATA={target.resolve()}[/bold]")
+
+
 @app.command()
 def init(directory: Annotated[Path, typer.Argument(help="Project folder (created if missing).")],
          example: Annotated[str | None, typer.Option(help=f"Start from examples/<name>.toml: "
                                                      f"{', '.join(example_names())}.")]
          = None,
          config: Annotated[Path | None, typer.Option(help="Start from this toml instead.")] = None,
+         data_dir: Annotated[Path | None, typer.Option("--data-dir", help="Local dataset folder (writes data_dir into sparrow.toml).")] = None,
          force: ForceOpt = False) -> None:
     """Create a project folder: sparrow.toml (from an example or a file) and its .sparrow store."""
     if (example is None) == (config is None):
@@ -224,7 +280,10 @@ def init(directory: Annotated[Path, typer.Argument(help="Project folder (created
     dst = directory / PROJECT_FILE
     if dst.exists() and not force:
         _fail(FileExistsError(f"{dst} exists (use --force to overwrite)"))
-    dst.write_bytes(src.read_bytes())
+    text = src.read_text(encoding="utf-8")
+    if data_dir is not None:
+        text = _set_toml_data_dir(text, str(data_dir.expanduser().resolve()))
+    dst.write_text(text, encoding="utf-8")
     try:
         project = load_project(dst)
     except (ValueError, OSError) as e:  # pydantic ValidationError is a ValueError; tomllib errors too
@@ -232,9 +291,10 @@ def init(directory: Annotated[Path, typer.Argument(help="Project folder (created
         _fail(e)
     Store(project.root)
     console.print(f"[green]initialized[/green] {dst} (model [bold]{project.subject.id}[/bold] = "
-                  f"{project.subject.path}, judge {project.judge.model}, {len(project.corpora)} corpora)")
-    console.print("next: sparrow axis, sparrow search, sparrow frontier --select margin:0.05, sparrow refine, "
-                  "sparrow eval, sparrow dash")
+                  f"{project.subject.path}, judge {project.judge.model}, {len(project.corpora)} corpora, "
+                  f"data_dir {project.corpus_root})")
+    console.print("next: sparrow fetch-data (once), sparrow axis, sparrow search, sparrow frontier --select margin:0.05, "
+                  "sparrow refine, sparrow eval, sparrow dash")
 
 
 @app.command()

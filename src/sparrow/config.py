@@ -23,6 +23,8 @@ Defaults follow the release research configs (heretic PlatoErase v3e/v4 settings
 
 from __future__ import annotations
 
+import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -30,7 +32,17 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
-ALPACA = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+
+_ENV_DEFAULT = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}")
+
+
+def expand_path(raw: str | Path, base: Path | None = None) -> Path:
+    """Expand ``${VAR:-default}``, ``$VAR``/``${VAR}``, and ``~``; resolve relative paths against ``base``."""
+    s = str(raw)
+    s = _ENV_DEFAULT.sub(lambda m: os.environ.get(m.group(1)) or m.group(2), s)
+    s = os.path.expandvars(s)
+    p = Path(s).expanduser()
+    return p if p.is_absolute() or base is None else base / p
 
 Objective = Literal["refusal", "kl_first", "kl_response"]
 MODEL_FIELDS = ("id", "path", "response_prefix", "add_bos", "system_prompt", "dtype", "batch_size", "think_prefix")
@@ -221,6 +233,10 @@ class Project(_Spec):
     refine: RefineSpec | None = None
     eval: EvalSpec = EvalSpec()
     root: Path = Path(".")
+    data_dir: str | None = Field(
+        default=None,
+        description='Optional base directory for relative corpus sources (supports ~ and "${SPARROW_DATA:-data}").',
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -285,10 +301,14 @@ class Project(_Spec):
         """The judge's model spec ("self" = the subject)."""
         return self.subject if self.judge.model == "self" else self.models[self.judge.model]
 
+    @property
+    def corpus_root(self) -> Path:
+        """Base directory for relative corpus paths (``data_dir`` if set, else ``root``)."""
+        return expand_path(self.data_dir, self.root) if self.data_dir is not None else self.root
+
     def resolve(self, path: str) -> Path:
-        """A local corpus path made absolute against the project root."""
-        p = Path(path).expanduser()
-        return p if p.is_absolute() else self.root / p
+        """A local corpus path expanded and made absolute against ``corpus_root``."""
+        return expand_path(path, self.corpus_root)
 
 
 def _check_cycles(corpora: dict[str, CorpusSpec]) -> None:

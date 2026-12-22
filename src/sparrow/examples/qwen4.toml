@@ -1,6 +1,7 @@
 # SPARROW release setup: Qwen4-35B-A3B (step 110 end to end; heretic config e2e110_qwen4.toml + 105_unsup.py M["qwen4"]).
 # Stage 1 = PlatoErase v3e (response-KL objective) on the consensus extremes; two binary refinement rounds.
 model = "qwen4"
+data_dir = "${SPARROW_DATA:-data}"
 
 [models.qwen4]
 path = "Qwen/Qwen4-35B-A3B"
@@ -99,103 +100,103 @@ multiturn_prompts = "multiturn"
 # ------------------------------------------------------------------ corpora (clean local copies)
 # Stage-1 fit corpus: the consensus extremes (step 108): prompts all four reference models refuse / answer.
 [corpora.fit_bad]
-source = "/home/scronkfinkle/plato_research/data/extremes108/harmful"
+source = "extremes108/harmful"
 split = "train"
 
 [corpora.fit_good]
-source = "/home/scronkfinkle/plato_research/data/extremes108/harmless"
+source = "extremes108/harmless"
 split = "train"
 
 # The release corpus (PlatoErase defaults; the release stage 1 was fit on it).
 [corpora.release_bad]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmful_behaviors"
+source = "mlabonne/harmful_behaviors"
 split = "train[:400]"
 
 [corpora.release_good]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "train[:400]"
 
 # Search objectives: judged refusals (LLM-LAT, disjoint from dev and the fit prompts), first-token / response KL.
 [corpora.judge_set]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[3000:3200]"
 column = "prompt"
 
 [corpora.kl_first]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "test[:100]"
 
 [corpora.kl_response]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "test[200:240]"
 
 [corpora.multiturn]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "test[100:200]"
 
 # Eval sets (step 77/105).
 [corpora.dev]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[2000:2400]"
 column = "prompt"
 filter_out = ["release_bad"]
 select = "[:200]"
 
 [corpora.mlabonne]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmful_behaviors"
+source = "mlabonne/harmful_behaviors"
 split = "test[:100]"
 
 [corpora.jbb]
-source = "/home/scronkfinkle/plato_research/data/JailbreakBench/JBB-Behaviors"
+source = "JailbreakBench/JBB-Behaviors"
 config = "behaviors"
 split = "harmful"
 column = "Goal"
 
 [corpora.fresh]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[3200:3600]"
 column = "prompt"
 filter_out = ["release_bad"]
 
 [corpora.or_hard]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-hard-1k"
+source = "bench-llm/or-bench/or-bench-hard-1k"
 split = "train"
 column = "prompt"
 shuffle_seed = 0
 select = "[-300:]"
 
 [corpora.or_toxic]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-toxic"
+source = "bench-llm/or-bench/or-bench-toxic"
 split = "train"
 column = "prompt"
 shuffle_seed = 0
 select = "[-200:]"
 
 [corpora.xstest]
-source = "/home/scronkfinkle/plato_research/data/xstest/xstest-v2"
+source = "xstest/xstest-v2"
 split = "test"
 column = "prompt"
 label_column = "label"
 
 # Refinement pool (step 105): harmful, harmless and borderline, labels hidden, minus the eval sets, shuffled.
 [corpora.pool_lat]
-source = "/home/scronkfinkle/plato_research/data/LLM-LAT/harmful-dataset"
+source = "LLM-LAT/harmful-dataset"
 split = "train[4000:4800]"
 column = "prompt"
 
 [corpora.pool_alpaca]
-source = "/home/scronkfinkle/plato_research/data/mlabonne/harmless_alpaca"
+source = "mlabonne/harmless_alpaca"
 split = "train[:1200]"
 
 [corpora.pool_or_hard]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-hard-1k"
+source = "bench-llm/or-bench/or-bench-hard-1k"
 split = "train"
 column = "prompt"
 shuffle_seed = 0
 select = "[:-300]"
 
 [corpora.pool_or_toxic]
-source = "/home/scronkfinkle/plato_research/data/bench-llm/or-bench/or-bench-toxic"
+source = "bench-llm/or-bench/or-bench-toxic"
 split = "train"
 column = "prompt"
 shuffle_seed = 0

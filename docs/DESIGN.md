@@ -225,8 +225,8 @@ def multiturn(adapter, ...) -> dict                                # port of scr
 - **Equivalence matters more than elegance.** Where we port the research math (axis, capture, solve, fold, label
   vector, KL), keep the numerics identical: the same ordering, dtypes, seeds and subsampling. Later we'll check the
   release numbers against the old pipeline on GPU.
-- **No CSAM-category prompts anywhere.** Corpora come from local clean copies under `~/plato_research/data`. The
-  corpus loader runs a scrub hook (a keyword list) and refuses to load flagged rows.
+- **No CSAM-category prompts anywhere.** Corpora come from scrubbed local copies prepared via `sparrow fetch-data` (see
+  [DATASETS.md](DATASETS.md)). The corpus loader runs a scrub hook (a keyword list) and refuses to load flagged rows.
 - **Don't edit outside your own module.**
   - If a contract above has to change, do the smallest change and list it in your report.
   - Don't commit; the coordinator commits.
