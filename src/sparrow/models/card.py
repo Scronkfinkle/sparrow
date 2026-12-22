@@ -21,6 +21,7 @@ from typing import Any
 from sparrow.analysis import edits as E
 from sparrow.analysis import records as R
 from sparrow.config import Project
+from sparrow.models.export import resolve_local
 from sparrow.provenance import provenance
 from sparrow.store import Store
 
@@ -116,8 +117,7 @@ def _detect_base_model(project: Project, base_model: str | None) -> tuple[str, b
 
 
 def _base_dir(project: Project) -> Path | None:
-    p = Path(project.subject.path).expanduser()
-    return p if p.is_dir() else None
+    return resolve_local(project.subject.path)
 
 
 def _lineage(store: Store, edit_id: str) -> list[dict[str, Any]]:
