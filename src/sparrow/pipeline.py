@@ -704,8 +704,17 @@ class Pipeline:
             return {**old, "cached": True}
         t0 = time.time()
         edit = self.materialize(edit_id)
-        ensure_lora(self.adapter, edit.writers(), self.project.stage1.lora_rank)
-        self.adapter.export_merged(sum_parts(*edit.parts), out)
+        total = sum_parts(*edit.parts)
+        from sparrow.models.export import patch_safetensors_export, resolve_local
+
+        base_dir = resolve_local(self.project.subject.path)
+        patched = (
+            base_dir is not None
+            and patch_safetensors_export(base_dir, out, total, lora_rank=self.project.stage1.lora_rank)
+        )
+        if not patched:
+            ensure_lora(self.adapter, edit.writers(), self.project.stage1.lora_rank)
+            self.adapter.export_merged(total, out)
         reg = self.store.edits()
         lineage = [{"edit_id": e, "recipe": (reg.get(e) or {}).get("recipe")} for e in edit.lineage]
         marker.write_text(json.dumps({"edit_id": edit_id, "model": self.project.subject.id,

@@ -12,16 +12,23 @@ Port of `scripts/71_restore.py` / `78_restore.py` (step 70 and 78 findings):
 from __future__ import annotations
 
 import json
+import logging
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
+import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
+from torch import Tensor
+
+log = logging.getLogger(__name__)
 
 INDEX = "model.safetensors.index.json"
 SINGLE = "model.safetensors"
 SKIP_NAMES = {INDEX, ".gitattributes", "README.md", ".cache", ".eval_results", ".git", ".huggingface"}
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".gguf")
+_NON_TEXT_PREFIXES = ("mtp.", "model.visual.", "visual.", "vision_tower.", "vision_model.", "multi_modal_projector.")
 
 
 def resolve_local(path: str) -> Path | None:
@@ -104,3 +111,95 @@ def restore_base_files(base: Path, out: Path) -> list[str]:
         if not (base / name).exists() and (out / name).exists():
             (out / name).unlink()
     return copied
+
+
+def match_writer_keys(bmap: Mapping[str, str], writers: list[tuple[int, str]]) -> dict[tuple[int, str], str] | None:
+    """Map each SPARROW writer `(layer, kind)` uniquely to its tensor name in a base safetensors `weight_map`.
+    Returns None if any writer does not match uniquely (caller falls back to full `save_pretrained` merge)."""
+    from sparrow.models.generic import WRITER_PATHS
+
+    text_keys = [k for k in bmap if not k.startswith(_NON_TEXT_PREFIXES)]
+    matched: dict[tuple[int, str], str] = {}
+    for layer, kind in writers:
+        paths = WRITER_PATHS.get(kind)
+        if not paths:
+            return None
+        suffixes = tuple(f".{stem}.{layer}.{p}.weight" for stem in ("layers", "h") for p in paths)
+        hits = [k for k in text_keys if k.endswith(suffixes)]
+        if len(hits) != 1:
+            return None
+        matched[(layer, kind)] = hits[0]
+    return matched
+
+
+def _truncate_rank(dW: Tensor, rank: int | None) -> Tensor:
+    """Rank-r SVD truncation in float32 (matches `ModelAdapter.write` + `merge_and_unload`)."""
+    t = dW.detach().cpu().float()
+    if rank is None or rank <= 0 or rank >= min(t.shape):
+        return t
+    U, Sv, Vh = torch.linalg.svd(t, full_matrices=False)
+    return (U[:, :rank] * Sv[:rank]) @ Vh[:rank]
+
+
+def patch_safetensors_export(
+    base: Path,
+    out: Path,
+    dWs: Mapping[tuple[int, str], Tensor],
+    *,
+    lora_rank: int | None = None,
+) -> bool:
+    """Fast, exact safetensors patch export directly from a local base checkpoint (no GPU / full model load).
+
+    Untouched shards (vision tower, MTP, n-gram embeddings, unedited layers) are copied verbatim; only shards
+    holding edited writers are rewritten with `(W0.float() + dW_r).to(W0.dtype)`. Preserves exact base tensor names
+    (e.g. `model.language_model.*`) and shard layout. Returns False if `base` is not a compatible safetensors folder.
+    """
+    bmap = weight_map(base)
+    if not bmap:
+        return False
+    matched = match_writer_keys(bmap, list(dWs))
+    if matched is None:
+        return False
+
+    # Validate shapes before touching `out`
+    by_shard: dict[str, dict[str, Tensor]] = {}
+    for wkey, tname in matched.items():
+        shard = bmap[tname]
+        with safe_open(base / shard, "pt") as f:
+            shp = tuple(f.get_slice(tname).get_shape())
+        if shp != tuple(dWs[wkey].shape):
+            log.warning("patch export shape mismatch for %s (%s): base %s vs dW %s; falling back",
+                        wkey, tname, shp, tuple(dWs[wkey].shape))
+            return False
+        by_shard.setdefault(shard, {})[tname] = dWs[wkey]
+
+    out.mkdir(parents=True, exist_ok=True)
+    for stale in (*out.glob("*.safetensors"), out / INDEX):
+        if stale.exists():
+            stale.unlink()
+
+    all_shards = sorted(set(bmap.values()))
+    for shard in all_shards:
+        src = (base / shard).resolve()
+        dst = out / shard
+        edits = by_shard.get(shard)
+        if not edits:
+            shutil.copy2(src, dst)
+            continue
+        with safe_open(src, framework="pt", device="cpu") as f:
+            meta = dict(f.metadata() or {})
+            meta.setdefault("format", "pt")
+            tensors = {}
+            for k in f.keys():
+                t = f.get_tensor(k)
+                if k in edits:
+                    t = (t.float() + _truncate_rank(edits[k], lora_rank)).to(t.dtype)
+                tensors[k] = t
+        save_file(tensors, dst, metadata=meta)
+
+    if (base / INDEX).exists():
+        shutil.copy2((base / INDEX).resolve(), out / INDEX)
+    files = restore_base_files(base, out)
+    log.info("patch export %s: patched %d/%d shards (%d writers), copied %d base files",
+             out, len(by_shard), len(all_shards), len(matched), len(files))
+    return True
