@@ -52,6 +52,9 @@ def test_patch_safetensors_export_preserves_vlm_and_mtp(tmp_path: Path):
 
     dW0 = torch.full((4, 6), 0.25, dtype=torch.float32)
     assert patch_safetensors_export(base, out, {(0, "attn"): dW0}, lora_rank=128)
+    # Re-exporting over read-only copied base files (e.g. HF 0444 blobs like tiktoken.model) must succeed
+    (out / "config.json").chmod(0o444)
+    assert patch_safetensors_export(base, out, {(0, "attn"): dW0}, lora_rank=128)
     assert weight_map(out) == bmap
     assert (out / "config.json").read_text() == '{"model_type": "qwen4_moe"}'
 

@@ -105,6 +105,8 @@ def restore_base_files(base: Path, out: Path) -> list[str]:
             shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(p, dst, symlinks=False)
         else:
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
             shutil.copy2(p.resolve(), dst)
         copied.append(p.name)
     for name in ("tokenizer.json", "chat_template.jinja"):
