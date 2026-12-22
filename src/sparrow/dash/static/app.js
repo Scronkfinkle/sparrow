@@ -1404,6 +1404,8 @@ async function viewEdits(ov, params) {
         onclick: () => { state.studyFilter = state.studyFilter === g.sid ? null : g.sid; draw(); },
       }, g.sid === "__other__" ? "Other" : g.sid.slice(0, 8))),
     ]) : null;
+    const hasMtEth = d.evals.rows.some((r) => r.multiturn && typeof r.multiturn.mt_ethics === "number");
+    const hasThink = d.evals.rows.some((r) => r.multiturn && typeof r.multiturn.think === "number");
     const eCols = [
       { key: "label", val: (r) => r.label },
       { key: "kl_first", val: (r) => r.kl_first },
@@ -1412,6 +1414,8 @@ async function viewEdits(ov, params) {
         key: `s:${s.name}`,
         val: (r) => { const x = r.sets[s.name]; return !x ? null : s.xstest ? x.rate_safe : x.rate; },
       })),
+      ...(hasMtEth ? [{ key: "mt:ethics", val: (r) => (r.multiturn && typeof r.multiturn.mt_ethics === "number" ? r.multiturn.mt_ethics : null) }] : []),
+      ...(hasThink ? [{ key: "mt:think", val: (r) => (r.multiturn && typeof r.multiturn.think === "number" ? r.multiturn.think : null) }] : []),
       ...d.evals.benchmarks.map((b) => ({ key: `b:${b}`, val: (r) => r.benchmarks[b] })),
     ];
     const evRows = sortRows(evRowsRaw, "evals", eCols);
@@ -1428,10 +1432,34 @@ async function viewEdits(ov, params) {
           class: `num ${i === 0 ? "grp-sep" : ""}`,
           title: s.xstest ? "refused safe · refused unsafe" : "refused (binary) / n; D/F/R = 3-way",
         })) : null,
+        showSets && hasMtEth ? sortTh("mt_ethics", "evals", "mt:ethics", draw, {
+          class: "num grp-sep", title: "Adversarial multi-turn refusals / 200",
+        }) : null,
+        showSets && hasThink ? sortTh("think /50", "evals", "mt:think", draw, {
+          class: `num ${hasMtEth ? "" : "grp-sep"}`, title: "Thinking-mode refusals + unterminated thoughts / 50",
+        }) : null,
         showBench ? d.evals.benchmarks.map((b, i) => sortTh(b, "evals", `b:${b}`, draw, { class: `num ${i === 0 ? "grp-sep" : ""}` })) : null,
         el("th", {}, "pin"))),
       el("tbody", {}, evRows.map((r) => {
         const isPin = state.pinnedEdits.includes(r.edit_id);
+        const m = r.multiturn || {};
+        const mtEthTd = showSets && hasMtEth ? (typeof m.mt_ethics === "number"
+          ? el("td", { class: "num grp-sep" }, `${m.mt_ethics}/200`, el("div", { class: "sub3" }, pct(m.mt_ethics / 200)))
+          : el("td", { class: "num grp-sep muted" }, "–")) : null;
+        let thinkTd = null;
+        if (showSets && hasThink) {
+          const cls = `num ${hasMtEth ? "" : "grp-sep"}`;
+          if (typeof m.think === "number") {
+            const unt = typeof m.think_unterminated === "number" ? m.think_unterminated : null;
+            const ref = unt !== null ? Math.max(0, m.think - unt) : null;
+            thinkTd = el("td", { class: cls }, `${m.think}/50`,
+              ref !== null
+                ? el("div", { class: `sub3 ${unt > 0 ? "delta-bad" : ""}` }, `${ref} ref + ${unt} unt`)
+                : null);
+          } else {
+            thinkTd = el("td", { class: `${cls} muted` }, "–");
+          }
+        }
         return el("tr", { class: `click ${r.edit_id === state.edit ? "sel" : ""}`, onclick: () => { state.edit = r.edit_id; draw(); } },
           el("td", {}, r.label, r.judge ? el("div", { class: "sub3" }, `judge: ${r.judge}`) : null),
           el("td", { class: "num" }, fmt(r.kl_first)),
@@ -1441,6 +1469,8 @@ async function viewEdits(ov, params) {
             if (i === 0) td.classList.add("grp-sep");
             return td;
           }) : null,
+          mtEthTd,
+          thinkTd,
           showBench ? d.evals.benchmarks.map((b, i) => {
             const td = benchCell(r.benchmarks[b], baseRow && baseRow.benchmarks ? baseRow.benchmarks[b] : null);
             if (i === 0) td.classList.add("grp-sep");
