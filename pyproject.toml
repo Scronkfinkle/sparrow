@@ -15,6 +15,11 @@ dependencies = [
 bench = ["lm-eval[hf]>=0.4"]
 dev = ["pytest", "ruff"]
 
+[project.urls]
+Homepage = "https://github.com/Scronkfinkle/sparrow"
+Repository = "https://github.com/Scronkfinkle/sparrow"
+Issues = "https://github.com/Scronkfinkle/sparrow/issues"
+
 [project.scripts]
 sparrow = "sparrow.cli:main"
 
