@@ -5,8 +5,8 @@
     sparrow fetch-data [--out DIR] [--check]
     sparrow init DIR [--example qwen4 | --config FILE] [--data-dir DIR]
     sparrow axis | search [--trials N] | frontier [--select RULE] [--points 3,5] | refine [--points 3,5,7] [--rounds N]
-    sparrow eval [--edit ID ... | --all] | export --edit ID --out DIR | run
-    sparrow dash [--port P] [--export FILE.html] | import-plato --tag qwen4 | status
+    sparrow eval [--edit ID ... | --all] | chat [--edit ID] | card --edit ID | export --edit ID --out DIR | run
+    sparrow dial --deltas ... | dash [--port P] [--export FILE.html] | status
 
 Every command takes ``--project/-p`` (a folder holding ``sparrow.toml``, or the toml itself; default: the current
 folder). Stages skip work whose outputs exist; ``--force`` reruns them.
@@ -531,28 +531,6 @@ def dash(project: ProjectOpt = Path("."),
     else:
         st, proj = next(iter(found.values()))
         serve(st, proj, host, port)
-
-
-@app.command("import-plato")
-def import_plato(tag: Annotated[str, typer.Option(help="Research model tag: qwen4 | qwen38 | gemma | glimmer.")],
-                 project: ProjectOpt = Path("."),
-                 research: Annotated[Path | None, typer.Option(help="plato_research folder.")] = None,
-                 heretic: Annotated[Path | None, typer.Option(help="heretic folder (study journals).")] = None,
-                 ) -> None:
-    """Import the research results of one model (studies, edits as recipes, evals, rounds) into the store."""
-    from sparrow.importers.plato import import_plato as run_import
-
-    proj, store = open_project(project)
-    try:
-        counts = run_import(store, tag, research, heretic, proj)
-    except (ValueError, FileNotFoundError) as e:
-        _fail(e)
-    t = Table(title=f"Imported plato {tag}")
-    t.add_column("what")
-    t.add_column("n", justify="right")
-    for k, v in counts.items():
-        t.add_row(k, str(v))
-    console.print(t)
 
 
 @app.command()

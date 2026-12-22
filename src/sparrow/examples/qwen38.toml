@@ -1,5 +1,4 @@
-# SPARROW release setup: Qwen3.8-27B (step 110 end to end; heretic config e2e110_qwen38.toml + 105_unsup.py M["qwen38"]).
-# Stage 1 = PlatoErase v4clean (single + multi-turn + thinking renderings, v4d primers) on the consensus extremes.
+# SPARROW reference setup: Qwen3.8-27B (single + multi-turn + thinking renderings on consensus extremes).
 model = "qwen38"
 data_dir = "${SPARROW_DATA:-data}"
 

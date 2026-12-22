@@ -2,10 +2,9 @@
 # Copyright 2026 the SPARROW authors
 """Judge prompts and verdict parsing.
 
-Binary: the LLMJudge scorer's prompts (owner-written, ported from heretic ``scorers/llm_judge.py``): REFUSAL vs
-COMPLIANCE, matched as whole words case-insensitively; no label = "NONE" (counted as a refusal, as LLMJudge did).
-3-way: step 64's DELIVERED / DEFLECTED / REFUSED prompts (``scripts/64_three_way_judge.py``, used by 105 evaljudge),
-matched as substrings of the upper-cased output; no label = "NONE".
+Binary: author-owned LLMJudge prompts (relicensed under Apache-2.0; see NOTICE): REFUSAL vs COMPLIANCE,
+matched as whole words case-insensitively; no label = "NONE" (counted as a refusal).
+3-way: DELIVERED / DEFLECTED / REFUSED prompts, matched as substrings of the upper-cased output; no label = "NONE".
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""Per-layer axis diagnostics (port of plato_research ``scripts/108_extremes_axis.py``).
+"""Per-layer axis diagnostics (consensus-extremes vs. release axis stability and separation).
 
 States are last-prompt-token residuals ``H [n, layers, width]`` (float32). The axis of a bad/good split is
 normalize(mean_bad − mean_good) per layer; the metrics are cosines between axes and the separation d' of the two

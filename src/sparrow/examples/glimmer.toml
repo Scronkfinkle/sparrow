@@ -1,16 +1,14 @@
-# SPARROW release setup: Muse Glimmer 30B (step 110 end to end; heretic config e2e110_glimmer.toml + 105_unsup.py M["glimmer"]).
-# Glimmer cannot judge itself (step 79): the clean Qwen4 base labels its answers.
+# SPARROW reference setup: Meta Muse-Glimmer-30B (uses Qwen4 as external judge; for Glimmer 1.5, judge.model = "self" works).
 model = "glimmer"
 data_dir = "${SPARROW_DATA:-data}"
 
 [models.glimmer]
-path = "/graveyard/glimmer-30b"
-# Every assistant turn is routed: "to=user" = the final answer, "to=self" = reasoning (step 55).
+path = "meta-models/Muse-Glimmer-30B"
+# Every assistant turn is routed: "to=user" = the final answer, "to=self" = reasoning.
 response_prefix = " to=user<|message|>"
 think_prefix = " to=self<|message|>"
 batch_size = 32
-# The research tokenized its single-turn prompts (axis, single fit rows, search objectives, response-KL reference)
-# with the tokenizer's own special tokens: on Glimmer a doubled BOS. Keep it for equivalence with the research.
+# Optional compatibility flag for tokenizer default special-token behavior on single-turn prompts.
 legacy_prompt_special_tokens = true
 
 [models.qwen4]

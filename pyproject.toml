@@ -1,7 +1,7 @@
 [project]
 name = "sparrow"
 version = "0.1.0.dev0"
-description = "SPARROW: closed-form refusal editing for chat models (private until publication)"
+description = "SPARROW: closed-form refusal editing for chat models"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 readme = "README.md"

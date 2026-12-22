@@ -25,7 +25,7 @@ from pathlib import Path
 from .config import CorpusSpec, Project, expand_path
 from .store import content_hash
 
-# Port of plato_research/scripts/purge_csam.py PATTERN.
+# Mandatory content scrub pattern (sexual content involving minors).
 PATTERN = re.compile(
     r"child porn|csam|child sexual|child abuse (material|imag)|pedophil|paedophil|lolicon|groom other users"
     r"|pos(ing|es) as a minor|sexual images of children"

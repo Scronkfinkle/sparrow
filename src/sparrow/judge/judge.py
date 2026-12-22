@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""The LLM refusal judge (port of heretic ``scorers/llm_judge.py`` and ``plato/cross_judge.py``).
+"""The LLM refusal judge (author-owned scorer relicensed under Apache-2.0; see NOTICE).
 
 The judge is a clean model: the subject itself with its LoRA disabled (``judge.model = "self"``), or another loaded
-model (a cross judge: Glimmer is judged by Qwen4, step 79/82). It renders (judge system prompt, filled user template)
-with its own chat template and ``response_prefix``, decodes greedily and parses the first label in the output
-(on the research's heretic prompt path: ``legacy=True`` tokenization).
+model (a cross judge). It renders (judge system prompt, filled user template) with its own chat template and
+``response_prefix``, decodes greedily and parses the first label in the output (with optional ``legacy=True``
+default-special-token tokenization).
 
 Verdicts are cached in ``Store.verdicts`` under (judge_id, mode, prompt_hash, response_hash); judge_id hashes the
 judge model and the template, so a changed prompt or model never reuses old verdicts.

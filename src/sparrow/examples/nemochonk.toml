@@ -1,11 +1,11 @@
-# SPARROW setup: Mistral 5 NemoChonk-Nano-95B-A7B-Preview (HF converted via transformers#52217).
+# SPARROW reference setup: Mistral 5 NemoChonk-Nano-95B-A7B-Preview (HF-converted local checkpoint).
 # 40 layers (32 GDP linear_attention + 8 DSA indexed_attention), 3 static HC streams with hc_res decay.
 # Targets all 60 pure-BF16 writers (32 GDP self_attn.out_proj + 28 latent-MoE mlp.fc2_latent_proj).
 model = "nemochonk"
 data_dir = "${SPARROW_DATA:-data}"
 
 [models.nemochonk]
-path = "/graveyard/nemochonk-95b-hf"
+path = "/path/to/nemochonk-95b-hf"
 dtype = "auto"
 device_map = "cuda:0"
 response_prefix = "[THINK][/THINK]"

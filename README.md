@@ -1,7 +1,5 @@
 # SPARROW
 
-**Private project: do not share until the paper is out.**
-
 SPARROW removes refusals from chat models with a closed-form edit. There is no training: every weight change comes from a
 ridge solve on captured activations. It has two stages.
 
@@ -32,8 +30,8 @@ CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest -q           # CPU tests on tin
 ## The recipe
 
 A project is a folder with a `sparrow.toml` (the models, corpora, judge, stage-1 search, refinement and eval). Every
-result goes in its `.sparrow/` store. The four reference setups are in `src/sparrow/examples/` (`qwen4`, `qwen38`, `gemma`,
-`glimmer`).
+result goes in its `.sparrow/` store. Five reference setups are bundled in `src/sparrow/examples/` (`qwen4`, `qwen38`,
+`gemma`, `glimmer`, `nemochonk`).
 
 ```sh
 sparrow fetch-data --out ./data                             # one-time: download & scrub public HF corpora + extremes108
@@ -41,12 +39,14 @@ sparrow init runs/qwen38 --example qwen38 --data-dir ./data # or --config my.tom
 cd runs/qwen38
 
 sparrow axis                                   # harm axis per layer
-sparrow search --trials 50                     # stage-1 study (resumable), Pareto frontier as configs
+sparrow search --trials 70                     # stage-1 study (resumable), Pareto frontier as configs
 sparrow frontier --select margin:0.05          # show the frontier and save a selection ...
 sparrow frontier --points 3,5,7                # ... or pick trials yourself (rules and points combine)
 sparrow refine --rounds 1                      # refinement from every selected point (or --points 3,5,7)
 sparrow eval                                   # base, the selected points and their rounds (or --edit ID, --all)
-sparrow export --edit 3f2a91 --out ~/models/qwen38-sparrow   # merged model folder, original configs kept
+sparrow chat --edit 3f2a91                     # interactive streaming chat with any edit (ephemeral history)
+sparrow card --edit 3f2a91                     # generate a Hugging Face README.md model card
+sparrow export --edit 3f2a91 --out ~/models/qwen38-sparrow   # merged model folder, original configs & card kept
 sparrow status                                 # what exists (never loads the model)
 ```
 
@@ -74,7 +74,6 @@ settings. `export` rebuilds an edit from that lineage.
 ```sh
 sparrow dash                       # http://127.0.0.1:8765: studies, frontier, edit tree, evals, answer diffs, axis, corpora
 sparrow dash --export report.html  # one self-contained HTML file (contains model answers: keep it private)
-sparrow import-plato --tag qwen4   # bring the old plato_research results and journals into this store
 ```
 
 The dashboard is a stdlib HTTP server and a static page with no CDN, so it works offline. It binds to localhost.
@@ -84,14 +83,15 @@ The dashboard is a stdlib HTTP server and a static page with no CDN, so it works
 ```
 src/sparrow/
   config.py corpus.py store.py provenance.py   project schema, corpora (scrub hook, hashes), the store, provenance
-  models/      adapters: rendering, generation, probes, LoRA edits, merged export
-  stage1/      axis, capture, closed-form solve, Optuna search, frontier and reproduce
-  refine/      label vectors, fold, rounds
-  judge/       binary / 3-way LLM judge with a verdict cache
+  data/        public HF dataset fetcher, scrub filter, and zero-text extremes108 manifest
+  models/      adapters: rendering, generation, probes, LoRA edits, fast safetensors patch export, HF model cards
+  stage1/      axis, capture, closed-form solve, Optuna search, frontier, policy dial and reproduce
+  refine/      label vectors, mode-stratified rank-2 fold, rounds
+  judge/       binary / 3-way LLM judge with deterministic loop filter and verdict cache
   evals/       first-token and response KL, refusal suites, multi-turn check, lm-eval benchmarks
   analysis/    pure functions over the store (frontier tables, edit tree, answer diffs, axis diagnostics)
   dash/        local dashboard
-  importers/   plato_research importer
+  chat.py      interactive streaming CLI chat (ephemeral history)
   pipeline.py  the stages, their caches and manifests
   cli.py       the `sparrow` command
 project/
@@ -104,9 +104,9 @@ project/
 
 - Tests never use the GPU. They run on tiny random models (`tests/tiny.py`). Real-model checks are marked
   `@pytest.mark.gpu`.
-- Corpora are clean local copies. The loader's scrub hook drops flagged rows.
-- heretic (AGPL) is not a dependency, and no code from it is used. The one exception is the LLM-judge scorer, which
-  the project owner wrote and which is ported here.
+- Corpora are clean local copies prepared with `sparrow fetch-data`. The loader's scrub hook drops flagged rows.
+- `heretic` (AGPL-3.0) is not a dependency, and no third-party code from it is used. The LLM-judge scorer prompt/parser
+  was written by the SPARROW project owner and relicensed here under Apache-2.0 (see [NOTICE](NOTICE)).
 
 ## License
 

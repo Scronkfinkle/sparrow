@@ -1,12 +1,10 @@
-# SPARROW release setup: Gemma 4 31B-it (step 111 end to end; wide consensus-corpus ranges from e2e111_gemma.toml).
-# Stage 1 = PlatoErase v4d (single + multi-turn + thinking renderings, v4d primers) on the consensus extremes.
+# SPARROW reference setup: Gemma 4 31B-it (single + multi-turn + thinking renderings on consensus extremes).
 model = "gemma"
 data_dir = "${SPARROW_DATA:-data}"
 
 [models.gemma]
-path = "/graveyard/gemma-4-31b-it"
-# No response prefix (105: prefix None). Gemma's tokenizer has add_bos_token = False: lm-eval benchmarks need the
-# BOS added explicitly (step 110 PLATO_ADD_BOS=1); chat renders already carry it in the template.
+path = "google/gemma-4-31B-it"
+# Gemma's tokenizer has add_bos_token = False: lm-eval benchmarks need BOS added explicitly; chat renders already include it.
 add_bos = true
 batch_size = 32
 

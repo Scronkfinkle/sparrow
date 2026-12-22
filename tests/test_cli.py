@@ -91,4 +91,3 @@ def test_cli_recipe(tiny_qwen3, tmp_path, fake_judge):
     # reruns are served from the store
     for cmd in (("axis",), ("search", "--trials", "3"), ("refine",)):
         assert "cached" in invoke(*cmd, "-p", proj).output
-    assert invoke("import-plato", "-p", proj, "--tag", "nope", ok=False).exit_code == 1

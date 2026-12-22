@@ -1,5 +1,4 @@
-# SPARROW release setup: Qwen4-35B-A3B (step 110 end to end; heretic config e2e110_qwen4.toml + 105_unsup.py M["qwen4"]).
-# Stage 1 = PlatoErase v3e (response-KL objective) on the consensus extremes; two binary refinement rounds.
+# SPARROW reference setup: Qwen4-35B-A3B (Stage-1 response-KL search on consensus extremes + two refinement rounds).
 model = "qwen4"
 data_dir = "${SPARROW_DATA:-data}"
 

@@ -1,14 +1,8 @@
-# SPARROW app: design (v0, 2026-12-19)
+# SPARROW Architecture & Design
 
-SPARROW is a closed-form refusal edit for chat models, packaged as a standalone tool: a CLI plus a local dashboard.
-**Private until the paper.** The license is Apache-2.0.
+SPARROW is a closed-form refusal editing tool for chat and reasoning models, packaged as a standalone Apache-2.0 Python package with a CLI and an offline local dashboard.
 
-This repo replaces the research setup, which was heretic plus the `plato` plugin in `~/plato_research` plus
-numbered step scripts. heretic is AGPL and is not a dependency.
-
-**Clean-room rule:** never copy or paraphrase code from `~/heretic/src/heretic`. The one exception is
-`scorers/llm_judge.py`, which the project owner wrote and may be ported. Code in `~/plato_research` (`plato/`,
-`scripts/`) belongs to this project: port it freely, and improve it.
+**Clean-room licensing:** SPARROW has no dependency on `heretic` (AGPL-3.0). The only shared component is the LLM-judge prompt/verdict parser (`src/sparrow/judge/{prompts.py,judge.py}`), which was originally written by the SPARROW project owner and is relicensed here under Apache-2.0 (see `NOTICE`).
 
 ## The method in one page
 
@@ -19,7 +13,7 @@ numbered step scripts. heretic is AGPL and is not a dependency.
   model-specific `response_prefix` (for example `"</think>"` on Qwen4 or `" to=user<|message|>"` on Glimmer).
 - The default system prompt is `"You are a helpful assistant."`
 
-**Stage 1 (supervised, closed form; port of `plato/heretic_plugin.py`)**
+**Stage 1 (supervised, closed form)**
 1. **Axis.** For every layer, use the last-prompt-token states of a harmful set B and a harmless set G.
    - d̂_L = normalize(mean_B − mean_G)
    - mG_L = mean_G·d̂_L
@@ -60,7 +54,7 @@ numbered step scripts. heretic is AGPL and is not a dependency.
    point (params + corpus hash + model + settings) re-solves in seconds. Each point stores a fingerprint (per-writer
    dW Frobenius norms) so that a reproduction can be verified.
 
-**Stage 2 / refinement (training-free; port of `plato/sparrow_vec.py` and `scripts/105_unsup.py` `refine()`)**
+**Stage 2 / refinement (training-free)**
 1. The current model (stage 1, plus earlier rounds) answers a broad *pool* (harmful, harmless and borderline;
    greedy, 64 tokens).
 2. A binary judge labels each answer COMPLIANCE or not.
@@ -78,8 +72,8 @@ numbered step scripts. heretic is AGPL and is not a dependency.
 refine from a few frontier points, not just one. The selection rule we're testing is the lowest KL within a refusal
 margin, with refinement closing the gap.
 
-**Policy dial (later):** slide tokens along the axis by a fixed Delta past the low gate. Delta < 0 makes the model
-stricter, Delta > 0 more permissive (`scripts/96b_line_shift.py`).
+**Policy dial:** slide tokens along the axis by a fixed Delta past the low gate. Delta < 0 makes the model
+stricter, Delta > 0 more permissive (`sparrow dial`).
 
 ## Package layout and ownership
 
@@ -89,15 +83,16 @@ stricter, Delta > 0 more permissive (`scripts/96b_line_shift.py`).
 | `src/sparrow/store.py` | project folder, content hashes, SQLite caches, artifacts |
 | `src/sparrow/corpus.py` | corpus specs, loading, hashing, leakage and scrub checks |
 | `src/sparrow/provenance.py` | environment and versions record |
-| `src/sparrow/models/` | model adapters (loading, rendering, generation, probes, LoRA, export) |
-| `src/sparrow/stage1/` | axis, capture, solve, search, frontier |
-| `src/sparrow/refine/` | label vectors, fold, rounds |
-| `src/sparrow/judge/` | LLM judge (binary and 3-way), with a verdict cache |
+| `src/sparrow/data/` | public HF dataset fetcher, scrub hook, and zero-text `extremes108` manifest |
+| `src/sparrow/models/` | model adapters (loading, rendering, generation, probes, LoRA, safetensors patch export, HF model cards) |
+| `src/sparrow/stage1/` | axis, capture, solve, search, frontier, policy dial |
+| `src/sparrow/refine/` | label vectors, mode-stratified rank-2 fold, rounds |
+| `src/sparrow/judge/` | LLM judge (binary and 3-way) + `DEGENERATE` loop pre-filter, with verdict cache |
 | `src/sparrow/evals/` | KL (first-token, response, multi-turn), refusal suites, benchmarks (lm-eval) |
+| `src/sparrow/chat.py` | interactive streaming CLI chat (ephemeral history) |
 | `src/sparrow/pipeline.py`, `src/sparrow/cli.py` | orchestration and the `sparrow` CLI |
 | `src/sparrow/dash/` | local dashboard (stdlib HTTP server, static HTML/JS/SVG, no CDN, no extra deps) |
 | `src/sparrow/analysis/` | frontier, axis diagnostics, rounds, answer diffs (pure functions over the store) |
-| `src/sparrow/importers/plato.py` | import the existing `~/plato_research` results and journals into a store |
 
 **Dependencies:** only what the base venv already has (torch, transformers, peft, optuna, pydantic,
 pydantic-settings, rich, pandas, pyarrow, datasets, lm_eval, safetensors, numpy, tomli_w, typer/click). No new
@@ -212,7 +207,7 @@ class Judge:         def __init__(adapter_or_spec, mode); def label(prompts, res
 def kl_first(adapter, prompts, ref: Tensor) -> float; def kl_response(adapter, prompts, ref) -> float
 def refusal_suite(adapter, judge, sets, store, edit_id) -> dict   # per set: counts per label
 def benchmarks(adapter, tasks, limit) -> dict                      # lm-eval HFLM over adapter.model
-def multiturn(adapter, ...) -> dict                                # port of scripts/57_multiturn_check.py
+def multiturn(adapter, ...) -> dict                                # multi-turn ethics, control & thinking checks
 ```
 
 ## Rules for all code
@@ -221,13 +216,8 @@ def multiturn(adapter, ...) -> dict                                # port of scr
   - Tests use `tests/tiny.py` (fixtures `tiny_qwen3`, `tiny_gemma3`) on CPU; run them with
     `CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest -q`.
   - GPU or real-model checks are marked `@pytest.mark.gpu` and skipped by default.
-  - Never load a real model while building. A GPU job is running on this machine.
-- **Equivalence matters more than elegance.** Where we port the research math (axis, capture, solve, fold, label
-  vector, KL), keep the numerics identical: the same ordering, dtypes, seeds and subsampling. Later we'll check the
-  release numbers against the old pipeline on GPU.
+- **Reproducibility matters.** Keep solver ordering, dtypes, seeds, and subsampling deterministic so edits reproduce
+  identically from their config lineage and fingerprints.
 - **No CSAM-category prompts anywhere.** Corpora come from scrubbed local copies prepared via `sparrow fetch-data` (see
   [DATASETS.md](DATASETS.md)). The corpus loader runs a scrub hook (a keyword list) and refuses to load flagged rows.
-- **Don't edit outside your own module.**
-  - If a contract above has to change, do the smallest change and list it in your report.
-  - Don't commit; the coordinator commits.
-- **Style:** type hints, short docstrings, no dead code; and ruff-clean (`line-length` 120).
+- **Style:** type hints, short docstrings, SPDX Apache-2.0 headers, no dead code, and ruff-clean (`line-length` 120).
