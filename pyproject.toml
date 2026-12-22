@@ -3,10 +3,12 @@ name = "sparrow"
 version = "0.1.0.dev0"
 description = "SPARROW: closed-form refusal editing for chat models (private until publication)"
 license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "torch", "transformers>=5.26", "peft>=0.21", "optuna>=5.0", "pydantic>=2.13", "pydantic-settings>=2.15",
-    "rich", "pandas", "pyarrow", "datasets", "safetensors", "numpy", "tomli-w", "typer",
+    "torch", "transformers>=5.26", "peft>=0.21", "optuna>=5.0", "pydantic>=2.13",
+    "huggingface_hub", "prompt_toolkit", "rich", "pandas", "pyarrow", "datasets", "safetensors", "numpy", "typer",
 ]
 
 [project.optional-dependencies]

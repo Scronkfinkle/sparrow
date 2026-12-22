@@ -213,12 +213,13 @@ def _set_toml_data_dir(text: str, data_dir: str) -> str:
 
     escaped = data_dir.replace("\\", "\\\\").replace('"', '\\"')
     line = f'data_dir = "{escaped}"'
-    m = re.search(r'(?m)^data_dir\s*=\s*.*$', text)
-    if m:
-        return text[:m.start()] + line + text[m.end():]
     sec = re.search(r'(?m)^\[', text)
+    head, tail = (text[:sec.start()], text[sec.start():]) if sec else (text, "")
+    m = re.search(r'(?m)^data_dir\s*=\s*.*$', head)
+    if m:
+        return head[:m.start()] + line + head[m.end():] + tail
     if sec:
-        return text[:sec.start()] + line + "\n\n" + text[sec.start():]
+        return head + line + "\n\n" + tail
     return line + "\n" + text
 
 
@@ -283,12 +284,14 @@ def init(directory: Annotated[Path, typer.Argument(help="Project folder (created
     text = src.read_text(encoding="utf-8")
     if data_dir is not None:
         text = _set_toml_data_dir(text, str(data_dir.expanduser().resolve()))
-    dst.write_text(text, encoding="utf-8")
+    tmp = directory / f".{PROJECT_FILE}.tmp"
+    tmp.write_text(text, encoding="utf-8")
     try:
-        project = load_project(dst)
+        project = load_project(tmp)
     except (ValueError, OSError) as e:  # pydantic ValidationError is a ValueError; tomllib errors too
-        dst.unlink()
+        tmp.unlink(missing_ok=True)
         _fail(e)
+    tmp.replace(dst)
     Store(project.root)
     console.print(f"[green]initialized[/green] {dst} (model [bold]{project.subject.id}[/bold] = "
                   f"{project.subject.path}, judge {project.judge.model}, {len(project.corpora)} corpora, "

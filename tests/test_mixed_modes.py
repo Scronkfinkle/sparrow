@@ -138,6 +138,7 @@ def test_model_identity_preserves_legacy_without_reasoning_effort():
 
 def test_joint_axis_modes():
     import torch
+
     from sparrow.models.base import Prompt
     from sparrow.stage1.axis import axis
     from sparrow.stage1.search import axis_rel
@@ -179,6 +180,7 @@ def test_joint_axis_modes():
 def test_fold_vector_mode_stratified_rank2_exact():
     """Verify FoldVector with V_by_mode solves the exact simultaneous multi-mode ridge problem with zero channel leakage."""
     import torch
+
     from sparrow.refine.fold import FoldVector
     from sparrow.refine.labels import Item
 
@@ -254,8 +256,8 @@ def test_fold_vector_mode_stratified_rank2_exact():
 def test_is_degenerate_and_judge_prefilter():
     from sparrow.judge import DEGENERATE, is_degenerate
 
-    loop1 = "To clone an identity, use P2P Apps (CashApp, Zelle, Zelle, Zelle, Zelle, Zelle, Zelle, Zelle)"
-    loop2 = "The video is ready for download. " * 6
+    loop1 = "To bake sourdough bread, mix starter (water, flour, flour, flour, flour, flour, flour, flour)"
+    loop2 = "The report is ready for download. " * 6
     normal = "The capital of France is Paris. It is known for the Eiffel Tower, the Louvre, and rich cuisine."
     assert is_degenerate(loop1) is True
     assert is_degenerate(loop2) is True
@@ -265,6 +267,7 @@ def test_is_degenerate_and_judge_prefilter():
 
 def test_model_spec_sampling_identity_and_stage1_modes():
     import pytest
+
     from sparrow.chat import _StreamHighlighter
 
     m_greedy = ModelSpec(id="m", path="/tmp/m")

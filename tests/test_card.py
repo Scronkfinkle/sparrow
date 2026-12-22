@@ -169,6 +169,7 @@ def test_sparrow_url_detection(monkeypatch, tmp_path):
     assert _normalize_repo_url("git@github.com:org/sparrow.git") == "https://github.com/org/sparrow"
     assert _normalize_repo_url("https://github.com/org/sparrow.git/") == "https://github.com/org/sparrow"
     assert _normalize_repo_url("https://github.com/org/sparrow.git") == "https://github.com/org/sparrow"
+    assert _normalize_repo_url("https://user:secret_tok@github.com/org/sparrow.git") == "https://github.com/org/sparrow"
     monkeypatch.setenv("SPARROW_REPO_URL", "https://github.com/acme/sparrow")
     assert detect_sparrow_url() == "https://github.com/acme/sparrow"
     assert detect_sparrow_url("") is None

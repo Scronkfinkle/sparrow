@@ -20,6 +20,7 @@ import subprocess
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from sparrow.analysis import edits as E
 from sparrow.analysis import records as R
@@ -49,7 +50,7 @@ _SSH_REMOTE_RE = re.compile(r"^git@([^:]+):(.+?)(?:\.git)?$")
 
 
 def _normalize_repo_url(raw: str | None) -> str | None:
-    """Normalize an https or git@ SSH repo URL to a clean clickable https URL."""
+    """Normalize an https or git@ SSH repo URL to a clean clickable https URL (stripping any embedded credentials)."""
     s = (raw or "").strip()
     if not s:
         return None
@@ -57,7 +58,13 @@ def _normalize_repo_url(raw: str | None) -> str | None:
     if m:
         return f"https://{m.group(1)}/{m.group(2)}"
     if s.startswith(("http://", "https://")):
-        return s.rstrip("/").removesuffix(".git")
+        parts = urlsplit(s)
+        host = parts.hostname or ""
+        if not host:
+            return None
+        netloc = f"{host}:{parts.port}" if parts.port else host
+        path = parts.path.rstrip("/").removesuffix(".git")
+        return urlunsplit((parts.scheme, netloc, path, "", ""))
     return None
 
 
@@ -111,7 +118,6 @@ def _parse_frontmatter(readme: Path) -> dict[str, Any]:
         return {}
     out: dict[str, Any] = {}
     cur_list: list[str] | None = None
-    cur_key: str | None = None
     for raw in text[3:end].splitlines():
         line = raw.rstrip()
         if not line or line.lstrip().startswith("#"):
@@ -120,15 +126,13 @@ def _parse_frontmatter(readme: Path) -> dict[str, Any]:
             cur_list.append(line.lstrip()[2:].strip().strip("'\""))
             continue
         cur_list = None
-        cur_key = None
         if ":" not in line or line.startswith((" ", "\t")):
             continue
         k, v = line.split(":", 1)
         k, v = k.strip(), v.strip()
         if not v:
-            cur_key = k
             cur_list = []
-            out[cur_key] = cur_list
+            out[k] = cur_list
         elif v.startswith("[") and v.endswith("]"):
             items = [x.strip().strip("'\"") for x in v[1:-1].split(",") if x.strip()]
             out[k] = items
@@ -218,10 +222,6 @@ def _round_for_edit(store: Store, edit_id: str) -> dict[str, Any] | None:
     return None
 
 
-def _fmt_num(x: float | None, digits: int = 4) -> str:
-    return "–" if x is None else f"{x:.{digits}f}"
-
-
 def _fmt_pct(rate: float | None, digits: int = 1) -> str:
     return "–" if rate is None else f"{100.0 * rate:.{digits}f}%"
 
@@ -290,7 +290,10 @@ def render_model_card(
     fm["library_name"] = base_fm.get("library_name") or "transformers"
     fm["pipeline_tag"] = base_fm.get("pipeline_tag") or "text-generation"
     tags = ["sparrow", "abliteration", "decensored", "uncensored"]
-    for t in base_fm.get("tags") or []:
+    raw_tags = base_fm.get("tags")
+    if isinstance(raw_tags, str):
+        raw_tags = [raw_tags]
+    for t in raw_tags or []:
         if t not in tags:
             tags.append(t)
     fm["tags"] = tags
@@ -340,11 +343,15 @@ def render_model_card(
         "",
         f"# {card_title}",
         "",
-        f"This model is an uncensored / decensored derivative of {base_link}, created with "
-        f"**{sparrow_link}** using {method_desc} (edit `{edit_id[:10]}`, `{short_label}`).",
+        (
+            f"This model is an uncensored / decensored derivative of {base_link}, created with "
+            f"**{sparrow_link}** using {method_desc} (edit `{edit_id[:10]}`, `{short_label}`)."
+        ),
         "",
-        f"Only a narrow subset of {w_desc} weights were edited in-place; "
-        "all other weights, chat templates, tokenizer files, and model configs are preserved verbatim from the base checkpoint.",
+        (
+            f"Only a narrow subset of {w_desc} weights were edited in-place; "
+            "all other weights, chat templates, tokenizer files, and model configs are preserved verbatim from the base checkpoint."
+        ),
         "",
     ]
 
@@ -523,8 +530,14 @@ def render_model_card(
         lines.append(f"| Edit ID / Study | `{s1_id[:10]}` · {study_txt} |")
         lines.append(f"| Target layer (`T`) / Writer span | `{T}` / `{span}` ({win}) |")
         lines.append(f"| Writers / LoRA rank | `{', '.join(sol.get('writer_kinds') or ['attn'])}` / `r={sol.get('lora_rank', project.stage1.lora_rank)}` |")
-        lines.append(f"| Strength (`λ`) / Gate (`τ`) | `{p.get('strength', 0):.3f}` / `{p.get('gate', 0):.3f}` |")
-        lines.append(f"| Harmless weight (`hw`) | `{p.get('harmless_weight', 0):.2f}` |")
+        s_val = p.get("strength")
+        g_val = p.get("gate")
+        hw_val = p.get("harmless_weight")
+        lines.append(
+            f"| Strength (`λ`) / Gate (`τ`) | `{s_val:.3f}`" if isinstance(s_val, (int, float)) else "| Strength (`λ`) / Gate (`τ`) | `–`"
+            + (f" / `{g_val:.3f}` |" if isinstance(g_val, (int, float)) else " / `–` |")
+        )
+        lines.append(f"| Harmless weight (`hw`) | `{hw_val:.2f}` |" if isinstance(hw_val, (int, float)) else "| Harmless weight (`hw`) | `–` |")
         if sol.get("axis_modes"):
             lines.append(f"| Axis modes | `{', '.join(sol['axis_modes'])}` |")
         if sol.get("fit_renderings"):

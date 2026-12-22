@@ -491,6 +491,11 @@ class ModelAdapter:
         tokenizer and other non-weight files and any tensors the merge drops (mtp.*). The live session is restored
         afterwards (same adapters, same current edit). Writers in dWs must have LoRA installed."""
         out = Path(out)
+        from sparrow.models.export import resolve_local
+
+        base_local = resolve_local(self.spec.path)
+        if base_local is not None and base_local.resolve() == out.resolve():
+            raise ValueError(f"export output directory must differ from base checkpoint directory: {out}")
         for key in dWs:
             self._lora(key)
         writers, rank, current = list(self._lora_writers), self._lora_rank, dict(self._edit)

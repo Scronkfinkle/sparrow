@@ -18,7 +18,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -216,6 +216,18 @@ def _write_dataset_readme(entry: DatasetEntry, out_dir: Path) -> None:
     readme.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _write_parquet_atomic(df: pd.DataFrame, dst: Path) -> None:
+    """Write parquet via a sibling temp file so interrupted downloads never leave corrupt cached splits."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
+    try:
+        df.to_parquet(tmp, index=False)
+        tmp.replace(dst)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 def _select_by_manifest(candidates_primary: list[str], candidates_fallback: list[str],
                         digests: list[str]) -> tuple[list[str], int]:
     """Match manifest digests in exact order, preferring the canonical slices first."""
@@ -269,10 +281,10 @@ def build_extremes108(out_dir: Path, *, manifest: dict[str, Any] | None = None,
         ("harmless", good_path, good_texts, good_miss),
     ):
         df, scrubbed = scrub_dataframe(pd.DataFrame({"text": texts}))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        df.to_parquet(path, index=False)
+        _write_parquet_atomic(df, path)
         detail = f"{miss} manifest digests not found upstream" if miss else ""
-        results.append(FetchResult("extremes108", split, path, len(df), scrubbed, status="built", detail=detail))
+        status = "error" if (miss and not len(df)) else "built"
+        results.append(FetchResult("extremes108", split, path, len(df), scrubbed, status=status, detail=detail))
 
     readme = out_dir / "extremes108" / "README.md"
     if force or not readme.exists():
@@ -300,11 +312,12 @@ def fetch_datasets(
     load_fn = loader or _default_hf_loader
 
     if only:
-        unknown = [k for k in only if k not in DATASET_BY_KEY and k != "extremes108"]
+        deduped = list(dict.fromkeys(only))
+        unknown = [k for k in deduped if k not in DATASET_BY_KEY and k != "extremes108"]
         if unknown:
             raise ValueError(f"unknown dataset key(s): {', '.join(unknown)} (have: {', '.join(DATASET_BY_KEY)}, extremes108)")
-        entries = [DATASET_BY_KEY[k] for k in only if k in DATASET_BY_KEY]
-        want_extremes = "extremes108" in only
+        entries = [DATASET_BY_KEY[k] for k in deduped if k in DATASET_BY_KEY]
+        want_extremes = "extremes108" in deduped
     else:
         entries = list(DATASETS)
         want_extremes = include_extremes
@@ -323,8 +336,7 @@ def fetch_datasets(
             missing_cols = [c for c in entry.required_columns if c not in df.columns]
             if missing_cols:
                 raise KeyError(f"{entry.key}/{local_split}: missing columns {missing_cols} (have {list(df.columns)})")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            df.to_parquet(dst, index=False)
+            _write_parquet_atomic(df, dst)
             results.append(FetchResult(entry.key, local_split, dst, len(df), n_scrubbed, status="fetched"))
         _write_dataset_readme(entry, out_dir)
 
@@ -353,7 +365,11 @@ def verify_data_dir(out_dir: Path, *, check_extremes: bool = True) -> list[Fetch
         if not path.is_file():
             results.append(FetchResult(key, split, path, 0, status="missing", detail="file not found"))
             continue
-        df = pd.read_parquet(path)
+        try:
+            df = pd.read_parquet(path)
+        except Exception as e:  # noqa: BLE001
+            results.append(FetchResult(key, split, path, 0, status="error", detail=f"unreadable parquet: {e}"))
+            continue
         missing_cols = [c for c in req_cols if c not in df.columns]
         if missing_cols:
             results.append(FetchResult(key, split, path, len(df), status="error",

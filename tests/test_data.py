@@ -6,11 +6,10 @@ import re
 from pathlib import Path
 
 import pandas as pd
-import pytest
 from typer.testing import CliRunner
 
 from sparrow.cli import app
-from sparrow.config import Project, expand_path, load_project
+from sparrow.config import expand_path, load_project
 from sparrow.corpus import Corpora
 from sparrow.data import (
     DATASETS,

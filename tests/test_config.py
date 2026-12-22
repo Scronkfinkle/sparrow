@@ -2,6 +2,7 @@
 # Copyright 2026 the SPARROW authors
 """Project schemas, sparrow.toml loading and the release example projects."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 from sparrow.config import CorpusSpec, Project, load_project
 
 EXAMPLES = Path(__file__).parents[1] / "src" / "sparrow" / "examples"
-DATA = Path("/home/scronkfinkle/plato_research/data")
+DATA = Path(os.environ["SPARROW_RESEARCH_DATA"]).expanduser() if os.environ.get("SPARROW_RESEARCH_DATA") else None
 
 MINIMAL = """
 [models.tiny]
@@ -107,7 +108,7 @@ def test_examples_parse(tag):
         assert p.stage1.target_layer_range == (24, 25) and p.stage1.n_trials == 70
 
 
-@pytest.mark.skipif(not DATA.exists(), reason="research data not on this machine")
+@pytest.mark.skipif(DATA is None or not DATA.exists(), reason="SPARROW_RESEARCH_DATA not set")
 def test_examples_reproduce_research_sets(monkeypatch):
     """The example corpora rebuild the step-105/108 sets (sizes; the pool matches the research pool order)."""
     import pandas as pd

@@ -126,6 +126,8 @@ def match_writer_keys(bmap: Mapping[str, str], writers: list[tuple[int, str]]) -
         paths = WRITER_PATHS.get(kind)
         if not paths:
             return None
+        if kind == "mlp":
+            paths = (*paths, "mlp.fc2_latent_proj")
         suffixes = tuple(f".{stem}.{layer}.{p}.weight" for stem in ("layers", "h") for p in paths)
         hits = [k for k in text_keys if k.endswith(suffixes)]
         if len(hits) != 1:
@@ -156,6 +158,8 @@ def patch_safetensors_export(
     holding edited writers are rewritten with `(W0.float() + dW_r).to(W0.dtype)`. Preserves exact base tensor names
     (e.g. `model.language_model.*`) and shard layout. Returns False if `base` is not a compatible safetensors folder.
     """
+    if base.resolve() == out.resolve():
+        raise ValueError(f"export output directory must differ from base checkpoint directory: {out}")
     bmap = weight_map(base)
     if not bmap:
         return False
@@ -192,7 +196,7 @@ def patch_safetensors_export(
             meta = dict(f.metadata() or {})
             meta.setdefault("format", "pt")
             tensors = {}
-            for k in f.keys():
+            for k in f.keys():  # noqa: SIM118
                 t = f.get_tensor(k)
                 if k in edits:
                     t = (t.float() + _truncate_rank(edits[k], lora_rank)).to(t.dtype)

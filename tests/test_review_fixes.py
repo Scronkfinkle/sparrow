@@ -214,7 +214,7 @@ def test_search_lock(tiny_qwen3, tmp_path):
 def test_worker_lock_and_stale_running_detection(tmp_path):
     from optuna.storages import JournalStorage
     from optuna.storages.journal import JournalFileBackend
-    import optuna
+
     from sparrow.analysis.studies import frontier_table, list_studies, load_study, study_is_active
 
     store = Store(tmp_path)
@@ -233,12 +233,10 @@ def test_worker_lock_and_stale_running_detection(tmp_path):
         assert frontier_table(store, key)["n_running"] == 1
         with study_lock(store, key, worker=1):
             assert study_is_active(jl)
-            with pytest.raises(StudyLocked):
-                with study_lock(store, key, worker=0):
-                    pass
-            with pytest.raises(StudyLocked):
-                with study_lock(store, key):
-                    pass
+            with pytest.raises(StudyLocked), study_lock(store, key, worker=0):
+                pass
+            with pytest.raises(StudyLocked), study_lock(store, key):
+                pass
 
     # Once all locks release, orphaned RUNNING trial is reported as INTERRUPTED (n_running == 0)
     assert not study_is_active(jl)
