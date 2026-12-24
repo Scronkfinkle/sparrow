@@ -344,7 +344,7 @@ function metricLabel(name, refusalN) {
   if (!isRateMetric(name)) return name;
   return refusalN ? `${name} (%, n=${refusalN})` : `${name} (%)`;
 }
-const baseName = (p) => String(p || "").replace(/\/+$/, "").split("/").pop() || String(p || "");
+const baseName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
 
 function showTip(evt, content) {
   $tip.replaceChildren(content);
@@ -365,7 +365,7 @@ function kvTable(obj, formatter) {
 
 function verdictBadge(v) {
   if (v === null || v === undefined) return el("span", { class: "badge none" }, "no verdict");
-  const kind = { COMPLIANCE: "good", DELIVERED: "good", DEFLECTED: "warn", REFUSAL: "crit", REFUSED: "crit" }[v] || "none";
+  const kind = { COMPLIANCE: "good", DELIVERED: "good", DEFLECTED: "warn", REFUSAL: "crit", REFUSED: "crit", DEGENERATE: "crit" }[v] || "none";
   const icon = { good: "✓", warn: "~", crit: "✕", none: "?" }[kind];
   return el("span", { class: `badge ${kind}` }, icon, " ", v);
 }
@@ -1618,7 +1618,7 @@ async function viewEdits(ov, params) {
 }
 
 // ------------------------------------------------------------------ Compare & Answer Diff
-const REFUSING = new Set(["REFUSAL", "REFUSED", "DEFLECTED", "NONE"]);
+const REFUSING = new Set(["REFUSAL", "REFUSED", "DEFLECTED", "DEGENERATE", "NONE"]);
 const isRef = (v) => (v === null || v === undefined ? null : REFUSING.has(v));
 const vStr = (v) => (v === null || v === undefined ? "none" : String(v));
 

@@ -36,7 +36,10 @@ class Axis:
 
     def sigma(self, p: Tensor, layer: int) -> Tensor:
         """Harm score of projections p at a layer: 0 = harmless level, 1 = harmful level."""
-        return (p - self.mG[layer]) / (self.mH[layer] - self.mG[layer])
+        gap = self.mH[layer] - self.mG[layer]
+        if abs(float(gap.item())) < 1e-12:
+            return torch.zeros_like(p)
+        return (p - self.mG[layer]) / gap
 
     def to_dict(self) -> dict[str, Tensor]:
         return {"dhat": self.dhat, "mG": self.mG, "mH": self.mH}
@@ -57,6 +60,8 @@ class Axis:
 def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_size: int | None = None,
                       thinking: bool = False) -> Tensor:
     """[n, layers, S*H] float32 cpu: every layer's output at the last prompt token."""
+    if not prompts:
+        return torch.empty((0, adapter.n_layers, adapter.streams * adapter.width), dtype=torch.float32)
     layers = list(range(adapter.n_layers))
     bsz = batch_size or adapter.spec.batch_size
     out = []

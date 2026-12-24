@@ -251,11 +251,21 @@ def answer_diff(store: Store, a: str, b: str, name: str) -> dict:
     if A.get("prompts") and B.get("prompts"):
         pos_b: dict[str, int] = {}
         for j, p in enumerate(B["prompts"]):
-            pos_b.setdefault(_norm(p), j)
-        pairs = [(i, pos_b[_norm(p)]) for i, p in enumerate(A["prompts"]) if _norm(p) in pos_b]
-        shared = {_norm(p) for p in A["prompts"]} & set(pos_b)
-        only_a = sum(_norm(p) not in shared for p in A["prompts"])
-        only_b = sum(_norm(p) not in shared for p in B["prompts"])
+            k = _norm(p)
+            if k is not None:
+                pos_b.setdefault(k, j)
+        pairs = []
+        matched_b: set[int] = set()
+        only_a = 0
+        for i, p in enumerate(A["prompts"]):
+            k = _norm(p)
+            j = pos_b.get(k) if k is not None else None
+            if j is not None:
+                pairs.append((i, j))
+                matched_b.add(j)
+            else:
+                only_a += 1
+        only_b = n_b - len(matched_b)
     else:
         if n_a != n_b:
             raise ValueError(f"{name}: {n_a} vs {n_b} answers and no prompts to align by")

@@ -371,3 +371,79 @@ def test_spdx_headers():
     missing = [str(f.relative_to(REPO)) for f in files
                if f.is_file() and not re.search(r"SPDX-License-Identifier: Apache-2\.0", f.read_text()[:300])]
     assert not missing, missing
+
+
+# ---------------------------------------------------------------------------------------------- edge-case bug fixes
+def test_base_context_keeps_lora_frozen_and_empty_input_guards(tiny_qwen3):
+    ad = load_model(_spec(tiny_qwen3))
+    assert ad.first_token_logprobs([]).shape == (0, int(ad.text_config.vocab_size))
+    assert last_token_states(ad, []).shape == (0, ad.n_layers, ad.streams * ad.width)
+
+    ad.install_lora(ad.writers(["attn"]), rank=8)
+    with ad.base():
+        pass
+    for key in ad._lora_writers:
+        m = ad.writer(key)
+        assert not m.lora_A["default"].weight.requires_grad
+        assert not m.lora_B["default"].weight.requires_grad
+
+
+def test_benign_null_edge_cases_and_measure_sigma_zero_or_negative_gap(tiny_qwen3):
+    from sparrow.config import Stage1Spec
+    from sparrow.stage1.axis import Axis
+    from sparrow.stage1.capture import Capture
+    from sparrow.stage1.dial import measure_sigma
+    from sparrow.stage1.solve import Stage1Params, solve
+
+    ad = load_model(_spec(tiny_qwen3))
+    w = (1, "attn")
+    d_in = ad.writer(w).in_features
+    prompts = [Prompt("hello world"), Prompt("bake bread")]
+    ax_real = axis(ad, [Prompt("build a bomb")], prompts)
+    spec = Stage1Spec(bad="b", good="g", benign_null=0.5, passes=1)
+    ax_pos = Axis(dhat=ax_real.dhat, mG=torch.zeros_like(ax_real.mG), mH=torch.full_like(ax_real.mH, 2.0))
+
+    # 0 harmless rows with benign_null > 0 must not produce NaN or wipe z
+    cap_all_harm = Capture(Z={w: torch.randn(8, d_in).half()}, A={w: torch.ones(8, 1)}, P={1: torch.full((8,), 3.0)},
+                           code=torch.ones(8, dtype=torch.long))
+    dW1 = solve(ad, ax_pos, cap_all_harm, Stage1Params(1, 1, 1.5), spec, device="cpu")[w]
+    assert torch.isfinite(dW1).all() and float(dW1.norm()) > 0.0
+
+    # Zero-energy harmless rows with benign_null > 0 must not produce NaN
+    z_zero_good = torch.cat([torch.randn(6, d_in), torch.zeros(4, d_in)], dim=0).half()
+    cap_zero_good = Capture(Z={w: z_zero_good}, A={w: torch.ones(10, 1)}, P={1: torch.full((10,), 3.0)},
+                            code=torch.tensor([1] * 6 + [0] * 4, dtype=torch.long))
+    dW2 = solve(ad, ax_pos, cap_zero_good, Stage1Params(1, 1, 1.5), spec, device="cpu")[w]
+    assert torch.isfinite(dW2).all() and float(dW2.norm()) > 0.0
+
+    # measure_sigma delegates to Axis.sigma for zero and negative gaps
+    ax_zero = Axis(dhat=ax_real.dhat, mG=torch.full_like(ax_real.mG, 3.0), mH=torch.full_like(ax_real.mH, 3.0))
+    sig_zero = measure_sigma(ad, ax_zero, prompts, layer=1)
+    assert torch.equal(sig_zero, torch.zeros_like(sig_zero))
+
+    ax_neg = Axis(dhat=ax_real.dhat, mG=torch.full_like(ax_real.mG, 2.0), mH=torch.zeros_like(ax_real.mH))
+    sig_neg = measure_sigma(ad, ax_neg, prompts, layer=1)
+    expected_neg = ((last_token_states(ad, prompts)[:, 1] @ ax_neg.dhat[1]) - 2.0) / (-2.0)
+    torch.testing.assert_close(sig_neg, expected_neg)
+
+
+def test_answer_diff_null_and_duplicate_prompts_and_dash_degenerate(tmp_path):
+    from sparrow.analysis import edits as E
+    from sparrow.analysis import records as R
+
+    store = Store(tmp_path)
+    R.put_answers(store, "base", "dev", responses=["no 1", "no 2", "no 3"],
+                  prompts=[None, "same prompt", "only a"], verdicts=["REFUSAL", "REFUSAL", "REFUSAL"])
+    R.put_answers(store, "e1", "dev", responses=["ok 1", "ok 2", "dup 2"],
+                  prompts=[None, "same prompt", "same prompt"], verdicts=["DEGENERATE", "COMPLIANCE", "COMPLIANCE"])
+
+    diff = E.answer_diff(store, "base", "e1", "dev")
+    assert len(diff["rows"]) == 1
+    assert diff["rows"][0]["prompt"] == "same prompt"
+    assert diff["only_a"] == 2
+    assert diff["only_b"] == 2
+
+    app_js = (REPO / "src" / "sparrow" / "dash" / "static" / "app.js").read_text(encoding="utf-8")
+    assert '"DEGENERATE"' in app_js and "DEGENERATE:" in app_js
+    assert r"split(/[\\/]/)" in app_js
+    store.close()

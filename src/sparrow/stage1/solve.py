@@ -94,11 +94,20 @@ def _null_space(cap: Capture, w: WriterKey, share: float, dev: torch.device) -> 
     """[in, k] fp16 cpu: principal directions holding `share` of the benign (harmless-row) input energy."""
     key = ("null", w, share)
     if key not in cap.cache:
+        in_dim = cap.Z[w].shape[1]
         zg = cap.Z[w][~cap.harmful].to(dev, torch.float32)
-        ev, V = torch.linalg.eigh(zg.T @ zg)
-        ev, V = ev.flip(0), V.flip(1)
-        k = int((ev.cumsum(0) / ev.sum() < share).sum().item()) + 1
-        cap.cache[key] = V[:, :k].half().cpu()
+        if zg.shape[0] == 0:
+            cap.cache[key] = torch.empty((in_dim, 0), dtype=torch.float16)
+        else:
+            ev, V = torch.linalg.eigh(zg.T @ zg)
+            ev = ev.flip(0).clamp_min(0.0)
+            V = V.flip(1)
+            total = float(ev.sum().item())
+            if total <= 1e-12:
+                cap.cache[key] = torch.empty((in_dim, 0), dtype=torch.float16)
+            else:
+                k = min(int((ev.cumsum(0) / total < share).sum().item()) + 1, V.shape[1])
+                cap.cache[key] = V[:, :k].half().cpu()
     return cap.cache[key]
 
 
@@ -121,7 +130,7 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
     # target change of layer T's output, per stream: R [n, S, H]; gated tokens keep a zero target
     coeff = -lam * (cap.P[T] - ax.mG[T])
     if params.gate > 0:
-        sigma = (cap.P[T] - ax.mG[T]) / (ax.mH[T] - ax.mG[T])
+        sigma = ax.sigma(cap.P[T], T)
         coeff = coeff * (sigma > params.gate).float()
     coeff = coeff.to(dev)
     R = coeff[:, None, None] * dh[None]
@@ -139,8 +148,11 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
         for w in writers:
             z = cap.Z[w].to(dev, torch.float32)
             if spec.benign_null > 0:  # solve on inputs without the benign principal directions
-                U = _null_space(cap, w, spec.benign_null, dev).to(dev, torch.float32)
-                z = z - (z @ U) @ U.T
+                U = _null_space(cap, w, spec.benign_null, dev)
+                if U.shape[1] > 0:
+                    Ud = U.to(dev, torch.float32)
+                    z = z - (z @ Ud) @ Ud.T
+                    del Ud
                 del U
             a = cap.A[w].to(dev)
             if stream_gains[w] is not None:
