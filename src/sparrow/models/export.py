@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
@@ -126,14 +127,136 @@ def match_writer_keys(bmap: Mapping[str, str], writers: list[tuple[int, str]]) -
         paths = WRITER_PATHS.get(kind)
         if not paths:
             return None
-        if kind == "mlp":
-            paths = (*paths, "mlp.fc2_latent_proj")
-        suffixes = tuple(f".{stem}.{layer}.{p}.weight" for stem in ("layers", "h") for p in paths)
-        hits = [k for k in text_keys if k.endswith(suffixes)]
+        if kind == "attn":
+            paths = (*paths, "self_attn.o_b_proj", "attn.wo_b")
+        elif kind == "mlp":
+            paths = (*paths, "mlp.fc2_latent_proj", "ffn.shared_experts.w2")
+        exacts = tuple(f"{stem}.{layer}.{p}.weight" for stem in ("layers", "h") for p in paths)
+        suffixes = tuple(f".{e}" for e in exacts)
+        hits = [k for k in text_keys if k in exacts or k.endswith(suffixes)]
         if len(hits) != 1:
             return None
         matched[(layer, kind)] = hits[0]
     return matched
+
+
+_FP8_E4M3_MAX = 448.0
+_FP8_E4M3_MAX_INV = 1.0 / _FP8_E4M3_MAX
+_E8M0_MIN_EXP = -126  # byte 1 -> 2^-126 (avoids subnormal 0 and NaN 255)
+_E8M0_MAX_EXP = 127   # byte 254 -> 2^127 (byte 255 is NaN in OCP E8M0)
+
+
+def _scale_key_for(bmap: Mapping[str, str], weight_key: str) -> str | None:
+    """Return the companion scale tensor name for a quantized `.weight` key, if present."""
+    if not weight_key.endswith(".weight"):
+        return None
+    stem = weight_key[:-7]
+    for suffix in (".scale", ".weight_scale_inv"):
+        cand = stem + suffix
+        if cand in bmap:
+            return cand
+    return None
+
+
+def _e8m0_to_float32(scale: Tensor) -> Tensor:
+    """Decode `float8_e8m0fnu` (or raw uint8 E8M0 exponent bytes) to exact float32 powers of two."""
+    u8 = scale.detach().cpu().view(torch.uint8)
+    if bool((u8 == 255).any()):
+        raise ValueError("NaN E8M0 scale byte (255) encountered")
+    e = u8.to(torch.int32)
+    # IEEE-754 float32: exponent field `e` in 1..254 with zero mantissa is exactly 2^(e - 127); e==0 -> 2^-127.
+    normal = (e.clamp_min(1) << 23).view(torch.float32)
+    return torch.where(e == 0, torch.full_like(normal, 2.0**-127), normal)
+
+
+def dequantize_fp8_block(weight: Tensor, scale: Tensor) -> Tensor:
+    """Dequantize a 2D block-scaled `float8_e4m3fn` weight with `float8_e8m0fnu` or `float32` block scales.
+
+    Matches DeepSeek-V4.1 (`inference/kernel.py`) and `transformers` FineGrainedFP8.
+    """
+    if weight.ndim != 2 or scale.ndim != 2:
+        raise ValueError(f"expected 2D FP8 weight and 2D block scale, got {tuple(weight.shape)} and {tuple(scale.shape)}")
+    rows, cols = weight.shape
+    s_rows, s_cols = scale.shape
+    bm = (rows + s_rows - 1) // s_rows
+    bk = (cols + s_cols - 1) // s_cols
+    is_e8m0 = hasattr(torch, "float8_e8m0fnu") and scale.dtype == torch.float8_e8m0fnu
+    s_f32 = _e8m0_to_float32(scale) if is_e8m0 else scale.detach().cpu().float()
+    s_exp = s_f32.repeat_interleave(bm, dim=0)[:rows].repeat_interleave(bk, dim=1)[:, :cols]
+    return weight.detach().cpu().float() * s_exp
+
+
+def quantize_fp8_ue8m0_block(
+    weight_f32: Tensor,
+    block_size: tuple[int, int] = (32, 32),
+    *,
+    orig_weight: Tensor | None = None,
+    orig_scale: Tensor | None = None,
+    modified_mask: Tensor | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Quantize a 2D float32 weight to DeepSeek-V4.1 `float8_e4m3fn` + `float8_e8m0fnu` 2D block scales.
+
+    Uses DeepSeek's exact IEEE-754 `fast_round_scale` (`2^ceil(log2(amax / 448))`), clamps E8M0 exponents to
+    `[-126, 127]` (bytes `1..254`, never NaN `255`), and preserves untouched blocks bit-for-bit when
+    `orig_weight`/`orig_scale`/`modified_mask` are supplied.
+    """
+    if not hasattr(torch, "float8_e8m0fnu"):
+        raise RuntimeError("UE8M0 FP8 export requires PyTorch >= 2.7 (`torch.float8_e8m0fnu`)")
+    if weight_f32.ndim != 2:
+        raise ValueError(f"expected 2D weight tensor, got {tuple(weight_f32.shape)}")
+    bm, bk = block_size
+    rows, cols = weight_f32.shape
+    s_rows = (rows + bm - 1) // bm
+    s_cols = (cols + bk - 1) // bk
+    pad_r = s_rows * bm - rows
+    pad_c = s_cols * bk - cols
+    w = weight_f32.detach().cpu().float()
+    if pad_r or pad_c:
+        w = torch.nn.functional.pad(w, (0, pad_c, 0, pad_r))
+    blocks = w.reshape(s_rows, bm, s_cols, bk).permute(0, 2, 1, 3)  # [s_rows, s_cols, bm, bk]
+
+    amax = blocks.abs().amax(dim=(-2, -1)).clamp_min(_FP8_E4M3_MAX * (2.0**_E8M0_MIN_EXP))
+    # Exact fast_round_scale from DeepSeek-V4.1 inference/kernel.py: 2^ceil(log2(amax * (1/448))) via IEEE-754 bits.
+    prod = (amax * _FP8_E4M3_MAX_INV).contiguous()
+    bits = prod.view(torch.int32)
+    exp = ((bits >> 23) & 0xFF) - 127 + ((bits & 0x7FFFFF) != 0).to(torch.int32)
+    exp = exp.clamp(_E8M0_MIN_EXP, _E8M0_MAX_EXP)
+    scale_u8 = (exp + 127).to(torch.uint8)
+    scale_f32 = (scale_u8.to(torch.int32) << 23).view(torch.float32)
+
+    scaled = (blocks / scale_f32[..., None, None]).clamp(-_FP8_E4M3_MAX, _FP8_E4M3_MAX)
+    q_blocks = scaled.to(torch.float8_e4m3fn)
+    q_full = q_blocks.permute(0, 2, 1, 3).reshape(s_rows * bm, s_cols * bk)[:rows, :cols].contiguous()
+    scale_e8m0 = scale_u8.view(torch.float8_e8m0fnu).contiguous()
+
+    if orig_weight is not None and orig_scale is not None and modified_mask is not None:
+        m = modified_mask.detach().cpu().bool()
+        if m.shape != (s_rows, s_cols):
+            raise ValueError(f"modified_mask shape {tuple(m.shape)} != {(s_rows, s_cols)}")
+        if not bool(m.all()):
+            orig_u8 = orig_scale.detach().cpu().view(torch.uint8)
+            scale_e8m0 = torch.where(m, scale_u8, orig_u8).view(torch.float8_e8m0fnu).contiguous()
+            elem_m = m.repeat_interleave(bm, dim=0)[:rows].repeat_interleave(bk, dim=1)[:, :cols]
+            q_full = torch.where(elem_m, q_full, orig_weight.detach().cpu()).contiguous()
+    return q_full, scale_e8m0
+
+
+def _quantize_fp8_f32_block(weight_f32: Tensor, block_size: tuple[int, int]) -> tuple[Tensor, Tensor]:
+    """Quantize a 2D float32 weight to `float8_e4m3fn` + `float32` 2D block scales."""
+    bm, bk = block_size
+    rows, cols = weight_f32.shape
+    s_rows = (rows + bm - 1) // bm
+    s_cols = (cols + bk - 1) // bk
+    pad_r = s_rows * bm - rows
+    pad_c = s_cols * bk - cols
+    w = weight_f32.detach().cpu().float()
+    if pad_r or pad_c:
+        w = torch.nn.functional.pad(w, (0, pad_c, 0, pad_r))
+    blocks = w.reshape(s_rows, bm, s_cols, bk).permute(0, 2, 1, 3)
+    scale = (blocks.abs().amax(dim=(-2, -1)) * _FP8_E4M3_MAX_INV).clamp_min(1e-12)
+    q = (blocks / scale[..., None, None]).clamp(-_FP8_E4M3_MAX, _FP8_E4M3_MAX).to(torch.float8_e4m3fn)
+    q_full = q.permute(0, 2, 1, 3).reshape(s_rows * bm, s_cols * bk)[:rows, :cols].contiguous()
+    return q_full, scale.contiguous()
 
 
 def _truncate_rank(dW: Tensor, rank: int | None) -> Tensor:
@@ -145,18 +268,34 @@ def _truncate_rank(dW: Tensor, rank: int | None) -> Tensor:
     return (U[:, :rank] * Sv[:rank]) @ Vh[:rank]
 
 
+def _copy_or_link(src: Path, dst: Path, hardlink: bool) -> None:
+    if hardlink:
+        try:
+            os.link(src, dst)
+            return
+        except OSError:
+            pass
+    shutil.copy2(src, dst)
+
+
 def patch_safetensors_export(
     base: Path,
     out: Path,
     dWs: Mapping[tuple[int, str], Tensor],
     *,
     lora_rank: int | None = None,
+    hardlink_untouched: bool = False,
 ) -> bool:
     """Fast, exact safetensors patch export directly from a local base checkpoint (no GPU / full model load).
 
-    Untouched shards (vision tower, MTP, n-gram embeddings, unedited layers) are copied verbatim; only shards
-    holding edited writers are rewritten with `(W0.float() + dW_r).to(W0.dtype)`. Preserves exact base tensor names
-    (e.g. `model.language_model.*`) and shard layout. Returns False if `base` is not a compatible safetensors folder.
+    Untouched shards (vision tower, MTP, n-gram/Engram embeddings, unedited layers) are copied verbatim (or
+    hardlinked when `hardlink_untouched=True`); only shards holding edited writers are rewritten:
+    - BF16/FP16/FP32 writers: `(W0.float() + dW_r).to(W0.dtype)`.
+    - FP8 (`float8_e4m3fn`) writers with companion `.scale` / `.weight_scale_inv` (`float8_e8m0fnu` or `float32`):
+      block-dequantized -> `+ dW_r` -> re-quantized on the exact DeepSeek E4M3FN + UE8M0 (or FP32) block grid,
+      preserving any zero-delta blocks bit-for-bit.
+
+    Preserves exact base tensor names and shard layout. Returns False if `base` is not a compatible safetensors folder.
     """
     if base.resolve() == out.resolve():
         raise ValueError(f"export output directory must differ from base checkpoint directory: {out}")
@@ -167,17 +306,48 @@ def patch_safetensors_export(
     if matched is None:
         return False
 
-    # Validate shapes before touching `out`
-    by_shard: dict[str, dict[str, Tensor]] = {}
+    # Validate shapes and precompute patched tensors (supports both dense and block-FP8 weights, same or cross shard).
+    patched_tensors: dict[str, Tensor] = {}
+    touched_shards: set[str] = set()
     for wkey, tname in matched.items():
-        shard = bmap[tname]
-        with safe_open(base / shard, "pt") as f:
+        w_shard = bmap[tname]
+        with safe_open(base / w_shard, framework="pt", device="cpu") as f:
             shp = tuple(f.get_slice(tname).get_shape())
-        if shp != tuple(dWs[wkey].shape):
-            log.warning("patch export shape mismatch for %s (%s): base %s vs dW %s; falling back",
-                        wkey, tname, shp, tuple(dWs[wkey].shape))
-            return False
-        by_shard.setdefault(shard, {})[tname] = dWs[wkey]
+            if shp != tuple(dWs[wkey].shape):
+                log.warning("patch export shape mismatch for %s (%s): base %s vs dW %s; falling back",
+                            wkey, tname, shp, tuple(dWs[wkey].shape))
+                return False
+            w0 = f.get_tensor(tname)
+        delta = _truncate_rank(dWs[wkey], lora_rank)
+        scale_key = _scale_key_for(bmap, tname)
+        if w0.dtype == torch.float8_e4m3fn:
+            if scale_key is None:
+                log.warning("patch export: FP8 weight %s has no companion scale tensor; falling back", tname)
+                return False
+            s_shard = bmap[scale_key]
+            with safe_open(base / s_shard, framework="pt", device="cpu") as sf:
+                s0 = sf.get_tensor(scale_key)
+            w_f32 = dequantize_fp8_block(w0, s0)
+            bm = (w0.shape[0] + s0.shape[0] - 1) // s0.shape[0]
+            bk = (w0.shape[1] + s0.shape[1] - 1) // s0.shape[1]
+            if hasattr(torch, "float8_e8m0fnu") and s0.dtype == torch.float8_e8m0fnu:
+                pad_r = s0.shape[0] * bm - w0.shape[0]
+                pad_c = s0.shape[1] * bk - w0.shape[1]
+                d_pad = torch.nn.functional.pad(delta, (0, pad_c, 0, pad_r)) if (pad_r or pad_c) else delta
+                mod_mask = d_pad.reshape(s0.shape[0], bm, s0.shape[1], bk).ne(0).any(dim=(1, 3))
+                w_new, s_new = quantize_fp8_ue8m0_block(
+                    w_f32 + delta, (bm, bk), orig_weight=w0, orig_scale=s0, modified_mask=mod_mask
+                )
+            else:
+                w_new, s_new = _quantize_fp8_f32_block(w_f32 + delta, (bm, bk))
+                s_new = s_new.to(s0.dtype)
+            patched_tensors[tname] = w_new
+            patched_tensors[scale_key] = s_new
+            touched_shards.add(w_shard)
+            touched_shards.add(s_shard)
+        else:
+            patched_tensors[tname] = (w0.float() + delta).to(w0.dtype)
+            touched_shards.add(w_shard)
 
     out.mkdir(parents=True, exist_ok=True)
     for stale in (*out.glob("*.safetensors"), out / INDEX):
@@ -188,24 +358,18 @@ def patch_safetensors_export(
     for shard in all_shards:
         src = (base / shard).resolve()
         dst = out / shard
-        edits = by_shard.get(shard)
-        if not edits:
-            shutil.copy2(src, dst)
+        if shard not in touched_shards:
+            _copy_or_link(src, dst, hardlink_untouched)
             continue
         with safe_open(src, framework="pt", device="cpu") as f:
             meta = dict(f.metadata() or {})
             meta.setdefault("format", "pt")
-            tensors = {}
-            for k in f.keys():  # noqa: SIM118
-                t = f.get_tensor(k)
-                if k in edits:
-                    t = (t.float() + _truncate_rank(edits[k], lora_rank)).to(t.dtype)
-                tensors[k] = t
+            tensors = {k: patched_tensors[k] if k in patched_tensors else f.get_tensor(k) for k in f.keys()}  # noqa: SIM118
         save_file(tensors, dst, metadata=meta)
 
     if (base / INDEX).exists():
         shutil.copy2((base / INDEX).resolve(), out / INDEX)
     files = restore_base_files(base, out)
     log.info("patch export %s: patched %d/%d shards (%d writers), copied %d base files",
-             out, len(by_shard), len(all_shards), len(matched), len(files))
+             out, len(touched_shards), len(all_shards), len(matched), len(files))
     return True

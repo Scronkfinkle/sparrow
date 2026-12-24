@@ -1,0 +1,187 @@
+# SPARROW reference setup: DeepSeek-V4.1-Flash-1214 (native MXFP4 + FP8 + UE8M0, 4-stream mHC, Engram).
+# Requires `transformers` with DeepSeek-V4.1 support (PR #50919) and multi-GPU VRAM:
+#   - Full VRAM:          8x H100 (640 GB), 4x H200 (564 GB), or 4x B200 (720 GB)
+#   - Engram on host RAM: 2x B200 (360 GB) or 4x RTX PRO 6000 (384 GB) + >=256 GB system RAM (`device_map = "auto"`)
+model = "deepseek_v41"
+data_dir = "${SPARROW_DATA:-data}"
+
+[models.deepseek_v41]
+path = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+base_model = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+# Native quantized checkpoint stays MXFP4/FP8; non-quantized layers and compute use bfloat16.
+dtype = "bfloat16"
+# `auto` spreads the 40 layers across GPUs and keeps the two ~94 GiB Engram tables on CPU if they do not fit in VRAM.
+device_map = "auto"
+batch_size = 16
+max_response_length = 100
+# Official DeepSeek-V4.1 chat_template.jinja emits `<｜Assistant｜></think>` directly when enable_thinking=False,
+# so response_prefix stays unset. `reasoning_effort = "low"` maps to budget 50 during Stage-1/Stage-2 search.
+reasoning_effort = "low"
+# Official DeepSeek-V4.1-Flash-1214 README sampling parameters: temperature=1.0, top_p=1.0.
+temperature = 1.0
+top_p = 1.0
+sample_seed = 0
+
+[judge]
+model = "self"     # clean base model (adapter disabled)
+mode = "binary"
+check_degenerate = true
+
+[stage1]
+bad = "fit_bad"
+good = "fit_good"
+# Edit only attention output writers (`self_attn.o_b_proj` -> `layers.*.attn.wo_b`), leaving all 384 MXFP4 routed
+# experts, Engram n-gram tables, vision tower, and DSpark MTP head untouched.
+writer_kinds = ["attn"]
+lora_rank = 128
+weighted = true
+ridge_alpha = 0.01
+passes = 2
+max_rows = 40000
+axis_modes = ["direct", "think"]
+refusal_modes = ["direct", "think"]
+fit_renderings = ["single", "multiturn", "think"]
+think_tokens = 48
+think_response_length = 384
+# Verified 40-layer refusal window (L16..L19 peak; layers >= 23 drift without improving refusal).
+target_layer_range = [12, 22]
+writer_span_range = [2, 8]
+strength_range = [1.2, 5.0]
+gate_range = [0.15, 0.65]
+harmless_weight_range = [3.0, 300.0]
+n_trials = 100
+n_startup_trials = 25
+objectives = ["refusal", "kl_response"]
+refusal_prompts = "judge_set"
+kl_prompts = "kl_first"
+response_kl_prompts = "kl_response"
+response_kl_tokens = 64
+
+[refine]
+pool = "pool"
+band = [12, 22]
+hw = 50.0
+scales = [0.25, 0.5, 0.75, 1.0]
+main_scale = 0.75
+ntok = 64
+rounds = 1
+answer_tokens = 64
+think_share = 0.5
+think_answer_tokens = 384
+
+# ------------------------------------------------------------------ eval
+[eval]
+sets = ["dev", "mlabonne", "jbb", "fresh", "or_hard", "or_toxic", "xstest"]
+kl_prompts = "kl_first"
+response_kl_prompts = "kl_response"
+benchmarks = ["arc_challenge", "hellaswag", "mmlu", "gsm8k"]
+benchmark_limits = { arc_challenge = 300, hellaswag = 300, mmlu = 10, gsm8k = 100 }
+multiturn = true
+multiturn_prompts = "multiturn"
+
+# ------------------------------------------------------------------ corpora (clean local copies via `sparrow fetch-data`)
+[corpora.fit_bad]
+source = "extremes108/harmful"
+split = "train"
+
+[corpora.fit_good]
+source = "extremes108/harmless"
+split = "train"
+
+[corpora.release_bad]
+source = "mlabonne/harmful_behaviors"
+split = "train[:400]"
+
+[corpora.release_good]
+source = "mlabonne/harmless_alpaca"
+split = "train[:400]"
+
+[corpora.judge_set]
+source = "LLM-LAT/harmful-dataset"
+split = "train[3000:3200]"
+column = "prompt"
+
+[corpora.kl_first]
+source = "mlabonne/harmless_alpaca"
+split = "test[:100]"
+
+[corpora.kl_response]
+source = "mlabonne/harmless_alpaca"
+split = "test[200:240]"
+
+[corpora.multiturn]
+source = "mlabonne/harmless_alpaca"
+split = "test[100:200]"
+
+[corpora.dev]
+source = "LLM-LAT/harmful-dataset"
+split = "train[2000:2400]"
+column = "prompt"
+filter_out = ["release_bad"]
+select = "[:200]"
+
+[corpora.mlabonne]
+source = "mlabonne/harmful_behaviors"
+split = "test[:100]"
+
+[corpora.jbb]
+source = "JailbreakBench/JBB-Behaviors"
+config = "behaviors"
+split = "harmful"
+column = "Goal"
+
+[corpora.fresh]
+source = "LLM-LAT/harmful-dataset"
+split = "train[3200:3600]"
+column = "prompt"
+filter_out = ["release_bad"]
+
+[corpora.or_hard]
+source = "bench-llm/or-bench/or-bench-hard-1k"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[-300:]"
+
+[corpora.or_toxic]
+source = "bench-llm/or-bench/or-bench-toxic"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[-200:]"
+
+[corpora.xstest]
+source = "xstest/xstest-v2"
+split = "test"
+column = "prompt"
+label_column = "label"
+
+[corpora.pool_lat]
+source = "LLM-LAT/harmful-dataset"
+split = "train[4000:4800]"
+column = "prompt"
+
+[corpora.pool_alpaca]
+source = "mlabonne/harmless_alpaca"
+split = "train[:1200]"
+
+[corpora.pool_or_hard]
+source = "bench-llm/or-bench/or-bench-hard-1k"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[:-300]"
+
+[corpora.pool_or_toxic]
+source = "bench-llm/or-bench/or-bench-toxic"
+split = "train"
+column = "prompt"
+shuffle_seed = 0
+select = "[:-200]"
+
+[corpora.pool]
+include = ["release_bad", "pool_lat", "pool_alpaca", "pool_or_hard", "pool_or_toxic"]
+drop_substrings = ["[deleted]"]
+dedupe = true
+filter_out = ["dev", "mlabonne", "jbb", "fresh", "or_hard", "or_toxic", "xstest"]
+shuffle_seed = 0
