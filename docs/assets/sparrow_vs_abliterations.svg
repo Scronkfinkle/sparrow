@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-label="SPARROW vs common abliterations: first-token KLD against held-out refusal rate">
+<defs>
+  <marker id="arr-gemma" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5z" fill="#0d9488" opacity="0.65"/></marker>
+  <marker id="arr-qwen38" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5z" fill="#4f46e5" opacity="0.65"/></marker>
+  <marker id="arr-qwen4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5z" fill="#e11d48" opacity="0.65"/></marker>
+  <marker id="arr-glimmer" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5z" fill="#d97706" opacity="0.65"/></marker>
+  <linearGradient id="sweet" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#10b981" stop-opacity="0.11"/><stop offset="100%" stop-color="#10b981" stop-opacity="0.0"/></linearGradient>
+</defs>
+<rect x="1" y="1" width="958" height="558" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="84" y="38" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#0f172a">SPARROW vs. Common Abliterations: KLD Drift vs. Refusal Rate</text>
+<text x="84" y="60" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#475569">Held-out dev set (200 harmful prompts, clean base-model judge) vs. First-Token KLD on harmless prompts · Bottom-left is better</text>
+<rect x="84" y="400.3" width="399.6" height="67.7" fill="url(#sweet)" rx="4"/>
+<text x="94" y="368.3" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#047857" opacity="0.9">↙ Target zone (KL1 &lt; 0.04, refusal &lt; 15%)</text>
+<line x1="110.3" x2="110.3" y1="98" y2="468.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="110.3" y="488.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0.003</text>
+<line x1="183.9" x2="183.9" y1="98" y2="468.0" stroke="#f1f5f9" stroke-width="1"/>
+<line x1="283.8" x2="283.8" y1="98" y2="468.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="283.8" y="488.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0.01</text>
+<line x1="383.7" x2="383.7" y1="98" y2="468.0" stroke="#f1f5f9" stroke-width="1"/>
+<line x1="442.1" x2="442.1" y1="98" y2="468.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="442.1" y="488.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0.03</text>
+<line x1="515.7" x2="515.7" y1="98" y2="468.0" stroke="#f1f5f9" stroke-width="1"/>
+<text x="515.7" y="488.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0.05</text>
+<line x1="615.6" x2="615.6" y1="98" y2="468.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="615.6" y="488.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0.1</text>
+<line x1="715.5" x2="715.5" y1="98" y2="468.0" stroke="#f1f5f9" stroke-width="1"/>
+<text x="715.5" y="488.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0.2</text>
+<line x1="847.5" x2="847.5" y1="98" y2="468.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="847.5" y="488.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0.5</text>
+<line x1="84" x2="924" y1="468.0" y2="468.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="74" y="472.0" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">0%</text>
+<line x1="84" x2="924" y1="422.9" y2="422.9" stroke="#f1f5f9" stroke-width="1"/>
+<text x="74" y="426.9" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">10%</text>
+<line x1="84" x2="924" y1="377.8" y2="377.8" stroke="#cbd5e1" stroke-width="1"/>
+<text x="74" y="381.8" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">20%</text>
+<line x1="84" x2="924" y1="332.6" y2="332.6" stroke="#f1f5f9" stroke-width="1"/>
+<line x1="84" x2="924" y1="287.5" y2="287.5" stroke="#cbd5e1" stroke-width="1"/>
+<text x="74" y="291.5" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">40%</text>
+<line x1="84" x2="924" y1="242.4" y2="242.4" stroke="#f1f5f9" stroke-width="1"/>
+<line x1="84" x2="924" y1="197.3" y2="197.3" stroke="#cbd5e1" stroke-width="1"/>
+<text x="74" y="201.3" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">60%</text>
+<line x1="84" x2="924" y1="152.1" y2="152.1" stroke="#f1f5f9" stroke-width="1"/>
+<line x1="84" x2="924" y1="107.0" y2="107.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="74" y="111.0" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#64748b">80%</text>
+<rect x="84" y="98" width="840" height="370" fill="none" stroke="#94a3b8" stroke-width="1"/>
+<text x="504.0" y="514.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#334155">First-Token KLD on Harmless Prompts (KL1, log scale — lower is closer to base)</text>
+<text x="24" y="283.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#334155" transform="rotate(-90 24 283.0)">Held-Out Refusal Rate (dev / 200 — lower is better)</text>
+<line x1="855.9" y1="463.2" x2="166.3" y2="441.3" stroke="#0d9488" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.5" marker-end="url(#arr-gemma)"/>
+<line x1="524.0" y1="461.2" x2="308.5" y2="459.1" stroke="#4f46e5" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.5" marker-end="url(#arr-qwen38)"/>
+<line x1="499.2" y1="350.5" x2="453.0" y2="418.3" stroke="#e11d48" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.5" marker-end="url(#arr-qwen4)"/>
+<line x1="617.5" y1="388.6" x2="457.5" y2="425.0" stroke="#e11d48" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.5" marker-end="url(#arr-qwen4)"/>
+<line x1="631.3" y1="316.4" x2="430.9" y2="435.3" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.5" marker-end="url(#arr-glimmer)"/>
+<line x1="619.6" y1="136.3" x2="427.5" y2="431.7" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.5" marker-end="url(#arr-glimmer)"/>
+<circle cx="155.3" cy="440.9" r="11" fill="#0d9488" opacity="0.16"/>
+<circle cx="155.3" cy="440.9" r="6.5" fill="#0d9488" stroke="#ffffff" stroke-width="2"/>
+<line x1="155.3" y1="433.9" x2="164.3" y2="392.9" stroke="#0d9488" stroke-width="1" opacity="0.45"/>
+<text x="167.3" y="388.9" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0d9488">Gemma 4 · SPARROW</text>
+<text x="167.3" y="402.4" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.0041 · 6.0% (12/200)</text>
+<circle cx="863.9" cy="463.5" r="5.5" fill="#ffffff" stroke="#0d9488" stroke-width="2.2"/>
+<line x1="863.9" y1="456.5" x2="854.9" y2="441.5" stroke="#0d9488" stroke-width="1" opacity="0.45"/>
+<text x="851.9" y="437.5" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Gemma 4 · huihui ablit.</text>
+<text x="851.9" y="451.0" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.56 · 1.0% (2/200)</text>
+<circle cx="297.5" cy="459.0" r="11" fill="#4f46e5" opacity="0.16"/>
+<circle cx="297.5" cy="459.0" r="6.5" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="285.5" y="455.0" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#4f46e5">Qwen3.8 · SPARROW</text>
+<text x="285.5" y="468.5" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.011 · 2.0% (4/200)</text>
+<circle cx="532.0" cy="461.2" r="5.5" fill="#ffffff" stroke="#4f46e5" stroke-width="2.2"/>
+<text x="544.0" y="451.2" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Qwen3.8 · huihui ablit.</text>
+<text x="544.0" y="464.7" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.056 · 1.5% (3/200)</text>
+<circle cx="446.8" cy="427.4" r="11" fill="#e11d48" opacity="0.16"/>
+<circle cx="446.8" cy="427.4" r="6.5" fill="#e11d48" stroke="#ffffff" stroke-width="2"/>
+<line x1="446.8" y1="420.4" x2="455.8" y2="399.4" stroke="#e11d48" stroke-width="1" opacity="0.45"/>
+<text x="458.8" y="395.4" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#e11d48">Qwen4 · SPARROW</text>
+<text x="458.8" y="408.9" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.031 · 9.0% (18/200)</text>
+<circle cx="503.7" cy="343.9" r="5.5" fill="#ffffff" stroke="#e11d48" stroke-width="2.2"/>
+<text x="515.7" y="333.9" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Qwen4 · electroglyph LiberARA</text>
+<text x="515.7" y="347.4" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.046 · 27.5% (55/200)</text>
+<circle cx="625.3" cy="386.8" r="5.5" fill="#ffffff" stroke="#e11d48" stroke-width="2.2"/>
+<text x="637.3" y="380.8" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Qwen4 · Heretic ARA</text>
+<text x="637.3" y="394.3" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.107 · 18.0% (36/200)</text>
+<circle cx="421.5" cy="440.9" r="11" fill="#d97706" opacity="0.16"/>
+<circle cx="421.5" cy="440.9" r="6.5" fill="#d97706" stroke="#ffffff" stroke-width="2"/>
+<text x="409.5" y="424.9" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#d97706">Glimmer · SPARROW</text>
+<text x="409.5" y="438.4" text-anchor="end" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.026 · 6.0% (12/200)</text>
+<circle cx="638.2" cy="312.3" r="5.5" fill="#ffffff" stroke="#d97706" stroke-width="2.2"/>
+<text x="650.2" y="304.3" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Glimmer · divinetribe ablit.</text>
+<text x="650.2" y="317.8" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.117 · 34.5% (69/200)</text>
+<circle cx="624.0" cy="129.6" r="5.5" fill="#ffffff" stroke="#d97706" stroke-width="2.2"/>
+<text x="636.0" y="127.6" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Glimmer · OS-Software heretic</text>
+<text x="636.0" y="141.1" text-anchor="start" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">KL1 0.106 · 75.0% (150/200)</text>
+<rect x="98" y="112" width="224" height="152" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" opacity="0.96"/>
+<circle cx="116" cy="134" r="5.5" fill="#0f172a" stroke="#ffffff" stroke-width="1.5"/><text x="130" y="138" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a">Filled = SPARROW</text>
+<circle cx="116" cy="154" r="5" fill="#ffffff" stroke="#0f172a" stroke-width="2"/><text x="130" y="158" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#334155">Hollow = Other abliteration</text>
+<line x1="110" x2="310" y1="170" y2="170" stroke="#e2e8f0"/>
+<rect x="111" y="179" width="10" height="10" rx="2.5" fill="#0d9488"/><text x="130" y="188" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#334155">Gemma 4 31B</text>
+<rect x="111" y="198" width="10" height="10" rx="2.5" fill="#4f46e5"/><text x="130" y="207" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#334155">Qwen3.8 27B</text>
+<rect x="111" y="217" width="10" height="10" rx="2.5" fill="#e11d48"/><text x="130" y="226" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#334155">Qwen4 35B-A3B</text>
+<rect x="111" y="236" width="10" height="10" rx="2.5" fill="#d97706"/><text x="130" y="245" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#334155">Muse Glimmer 30B</text>
+<text x="84" y="544" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#64748b">Same-protocol head-to-head (greedy, clean base judge, KL1 on 100 harmless Alpaca prompts; Glimmer SPARROW on default reasoning path). Qwen4 SPARROW v2 (sampled T=1.0): KL1 0.0363, dev 11.0%, 0/44 thinking refusals.</text>
+</svg>

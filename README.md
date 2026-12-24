@@ -1,4 +1,13 @@
-# SPARROW
+<p align="center">
+  <img src="docs/assets/logo.png" alt="SPARROW logo" width="180" />
+</p>
+
+<h1 align="center">SPARROW</h1>
+
+<p align="center">
+  <b>S</b>elective <b>P</b>latonic <b>A</b>ttention <b>R</b>idge <b>R</b>ewrite <b>O</b>f <b>W</b>eights<br/>
+  Closed-form refusal editing for chat and reasoning models with minimal drift on harmless prompts.
+</p>
 
 SPARROW removes refusals from chat models with a closed-form edit. There is no training: every weight change comes from a
 ridge solve on captured activations. It has two stages.
@@ -16,6 +25,14 @@ ridge solve on captured activations. It has two stages.
 The method, package layout and module contracts are in [docs/DESIGN.md](docs/DESIGN.md). For dataset preparation see
 [docs/DATASETS.md](docs/DATASETS.md), and for practical workflow tips and reference model studies see
 [docs/PLAYBOOK.md](docs/PLAYBOOK.md).
+
+## Why SPARROW? (Low Harmless Drift vs. Common Abliterations)
+
+![SPARROW vs. Common Abliterations: First-Token KLD vs. Held-Out Refusal Rate](docs/assets/sparrow_vs_abliterations.svg)
+
+Standard directional abliteration projects a refusal direction out of every layer unconditionally — shifting harmless prompts too. SPARROW applies a gated closed-form edit that leaves harmless states largely untouched while moving harmful states cleanly onto the harmless level:
+
+![Why SPARROW Impacts Harmless Prompts Far Less](docs/assets/harmless_impact_by_depth.svg)
 
 ## Install
 

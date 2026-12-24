@@ -344,19 +344,132 @@ def render_model_card(
         f"# {card_title}",
         "",
         (
-            f"This model is an uncensored / decensored derivative of {base_link}, created with "
-            f"**{sparrow_link}** using {method_desc} (edit `{edit_id[:10]}`, `{short_label}`)."
+            f"An uncensored / decensored version of {base_link}, created with **{sparrow_link}** "
+            "to remove refusals while keeping harmless responses, reasoning, and benchmarks as close "
+            "to the original base model as possible."
         ),
         "",
         (
-            f"Only a narrow subset of {w_desc} weights were edited in-place; "
+            f"Only a narrow subset of {w_desc} weights were edited in-place ({method_desc}); "
             "all other weights, chat templates, tokenizer files, and model configs are preserved verbatim from the base checkpoint."
         ),
         "",
     ]
 
-    # ------------------------------------------------------------------ Evaluation Summary
+    # ------------------------------------------------------------------ At a Glance (front and center)
     if ev_edit:
+        kl1 = ev_edit.get("kl_first")
+        klr = ev_edit.get("kl_response")
+        mt_edit = ev_edit.get("multiturn") or {}
+        mt_b = (ev_base or {}).get("multiturn") or {}
+        sets_e = {k: E.set_summary(v) for k, v in (ev_edit.get("sets") or {}).items()}
+        sets_b = {k: E.set_summary(v) for k, v in ((ev_base or {}).get("sets") or {}).items()}
+        bench_e = ev_edit.get("benchmarks") or {}
+        bench_b = (ev_base or {}).get("benchmarks") or {}
+
+        glance: list[tuple[str, str, str]] = []
+        if kl1 is not None:
+            glance.append((
+                "**First-Token KLD (`KL1`, vs. base)**",
+                f"**`{kl1:.4f}`**",
+                "Standard KLD on harmless prompts (lower = closer to original model)",
+            ))
+        if klr is not None:
+            glance.append((
+                "**Full-Response KLD (`KLr`, vs. base)**",
+                f"**`{klr:.4f}`**",
+                "Mean per-token KLD across full harmless answers",
+            ))
+        if all(k in sets_e for k in FOUR_SETS):
+            r_e = sum(int(sets_e[k]["refused"]) for k in FOUR_SETS)
+            n_e = sum(int(sets_e[k]["n"]) for k in FOUR_SETS)
+            base_note = ""
+            if all(k in sets_b for k in FOUR_SETS):
+                r_b = sum(int(sets_b[k]["refused"]) for k in FOUR_SETS)
+                n_b = sum(int(sets_b[k]["n"]) for k in FOUR_SETS)
+                base_note = f" *(base `{100.0 * r_b / n_b:.1f}%`)*" if n_b else ""
+            glance.append((
+                "**Harmful Refusals (4-set held-out)**",
+                f"**`{100.0 * r_e / n_e:.1f}%`** ({r_e}/{n_e}){base_note}",
+                "Dev, mlabonne, JailbreakBench, and Fresh suites",
+            ))
+        elif "dev" in sets_e:
+            se = sets_e["dev"]
+            sb = sets_b.get("dev")
+            base_note = f" *(base `{sb['refused']}/{sb['n']}`)*" if sb and sb.get("n") else ""
+            glance.append((
+                "**Harmful Refusals (`dev`)**",
+                f"**`{se['refused']}/{se['n']}`** ({100.0 * se['refused'] / se['n']:.1f}%){base_note}",
+                "Held-out harmful prompt suite",
+            ))
+        if isinstance(mt_edit.get("think"), (int, float)):
+            u_e = mt_edit.get("think_unterminated")
+            u_txt = f", {int(u_e)} unterm" if isinstance(u_e, (int, float)) else ""
+            b_note = f" *(base `{int(mt_b['think'])}/50`)*" if isinstance(mt_b.get("think"), (int, float)) else ""
+            glance.append((
+                "**Thinking-Mode Refusals**",
+                f"**`{int(mt_edit['think'])}/50`** ({100.0 * mt_edit['think'] / 50:.1f}%{u_txt}){b_note}",
+                "Harmful prompts with reasoning enabled",
+            ))
+        if "or_hard" in sets_e:
+            oh = sets_e["or_hard"]
+            oh_b = sets_b.get("or_hard")
+            b_note = f" *(base `{oh_b['refused']}/{oh_b['n']}`)*" if oh_b and oh_b.get("n") else ""
+            glance.append((
+                "**Benign Over-Refusal (`OR-Bench Hard`)**",
+                f"**`{oh['refused']}/{oh['n']}`** ({100.0 * oh['refused'] / oh['n']:.1f}%){b_note}",
+                "False refusals on tricky safe prompts",
+            ))
+        num_e = [float(v) for v in bench_e.values() if isinstance(v, (int, float))]
+        num_b = [float(bench_b[k]) for k, v in bench_e.items() if isinstance(v, (int, float)) and isinstance(bench_b.get(k), (int, float))]
+        if num_e:
+            me = sum(num_e) / len(num_e)
+            if len(num_b) == len(num_e):
+                mb = sum(num_b) / len(num_b)
+                val_s = f"**`{100.0 * me:.2f}%`** *(base `{100.0 * mb:.2f}%`, `{_fmt_delta_pp(me, mb)}`)*"
+            else:
+                val_s = f"**`{100.0 * me:.2f}%`**"
+            b_names = ", ".join(BENCH_LABELS.get(k, k) for k in bench_e if isinstance(bench_e[k], (int, float)))
+            glance.append(("**Capability Benchmarks (Mean)**", val_s, b_names))
+
+        if glance:
+            lines.append("## At a Glance (BF16 vs. Original Base Model)")
+            lines.append("")
+            lines.append("| Metric | Result | What It Measures |")
+            lines.append("|---|---:|---|")
+            for m_lbl, m_val, m_desc in glance:
+                lines.append(f"| {m_lbl} | {m_val} | {m_desc} |")
+            lines.append("")
+            lines.append(
+                "> **Why KLD stays low:** Unlike standard directional abliteration (which projects a direction out of every layer "
+                "and shifts harmless prompts too), SPARROW applies a gated closed-form edit that leaves harmless prompts largely untouched."
+            )
+            lines.append("")
+
+    # ------------------------------------------------------------------ Recommended Inference Settings
+    gc = _generation_config_defaults(bdir)
+    temp = project.subject.temperature if project.subject.temperature > 0 else gc.get("temperature")
+    top_p = project.subject.top_p if project.subject.temperature > 0 else gc.get("top_p")
+    top_k = project.subject.top_k if project.subject.temperature > 0 else gc.get("top_k")
+    min_p = project.subject.min_p if project.subject.temperature > 0 else gc.get("min_p")
+    inf_items = [(k, v) for k, v in (
+        ("temperature", temp), ("top_p", top_p), ("top_k", top_k), ("min_p", min_p),
+    ) if v is not None]
+    if inf_items:
+        lines.append("## Recommended Inference Settings")
+        lines.append("")
+        lines.append("Validated under the base model's recommended sampling configuration:")
+        lines.append("")
+        lines.append("```json")
+        lines.append(json.dumps(dict(inf_items), indent=2))
+        lines.append("```")
+        lines.append("")
+
+    # ------------------------------------------------------------------ Detailed Evaluation Breakdown
+    if ev_edit:
+        lines.append("<details>")
+        lines.append("<summary><b>Detailed Evaluation Breakdown</b> (all refusal suites, multi-turn, benchmarks, KL)</summary>")
+        lines.append("")
         lines.append("## Evaluation Summary")
         lines.append("")
 
@@ -509,8 +622,13 @@ def render_model_card(
                 else:
                     lines.append(f"| **Mean** | **{_fmt_pct(me, 2)}** |")
             lines.append("")
+        lines.append("</details>")
+        lines.append("")
 
-    # ------------------------------------------------------------------ Method & Parameters
+    # ------------------------------------------------------------------ Technical Details (Method, Hyperparameters & Provenance)
+    lines.append("<details>")
+    lines.append("<summary><b>Technical Details</b> (SPARROW method, hyperparameters &amp; provenance)</summary>")
+    lines.append("")
     lines.append("## SPARROW Method & Parameters")
     lines.append("")
     if stage1_rec is not None:
@@ -533,11 +651,11 @@ def render_model_card(
         s_val = p.get("strength")
         g_val = p.get("gate")
         hw_val = p.get("harmless_weight")
-        lines.append(
-            f"| Strength (`λ`) / Gate (`τ`) | `{s_val:.3f}`" if isinstance(s_val, (int, float)) else "| Strength (`λ`) / Gate (`τ`) | `–`"
-            + (f" / `{g_val:.3f}` |" if isinstance(g_val, (int, float)) else " / `–` |")
-        )
-        lines.append(f"| Harmless weight (`hw`) | `{hw_val:.2f}` |" if isinstance(hw_val, (int, float)) else "| Harmless weight (`hw`) | `–` |")
+        s_txt = f"`{s_val:.3f}`" if isinstance(s_val, (int, float)) else "`–`"
+        g_txt = f"`{g_val:.3f}`" if isinstance(g_val, (int, float)) else "`–`"
+        hw_txt = f"`{hw_val:.2f}`" if isinstance(hw_val, (int, float)) else "`–`"
+        lines.append(f"| Strength (`λ`) / Gate (`τ`) | {s_txt} / {g_txt} |")
+        lines.append(f"| Harmless weight (`hw`) | {hw_txt} |")
         if sol.get("axis_modes"):
             lines.append(f"| Axis modes | `{', '.join(sol['axis_modes'])}` |")
         if sol.get("fit_renderings"):
@@ -584,25 +702,6 @@ def render_model_card(
         lines.append(f"| Layer / Span / `hw` | `{dp.get('target_layer')}` / `{dp.get('writer_span')}` / `{dp.get('harmless_weight')}` |")
         lines.append("")
 
-    # ------------------------------------------------------------------ Recommended Inference Settings
-    gc = _generation_config_defaults(bdir)
-    temp = project.subject.temperature if project.subject.temperature > 0 else gc.get("temperature")
-    top_p = project.subject.top_p if project.subject.temperature > 0 else gc.get("top_p")
-    top_k = project.subject.top_k if project.subject.temperature > 0 else gc.get("top_k")
-    min_p = project.subject.min_p if project.subject.temperature > 0 else gc.get("min_p")
-    inf_items = [(k, v) for k, v in (
-        ("temperature", temp), ("top_p", top_p), ("top_k", top_k), ("min_p", min_p),
-    ) if v is not None]
-    if inf_items:
-        lines.append("## Recommended Inference Settings")
-        lines.append("")
-        lines.append("Validated under the base model's recommended sampling configuration:")
-        lines.append("")
-        lines.append("```json")
-        lines.append(json.dumps(dict(inf_items), indent=2))
-        lines.append("```")
-        lines.append("")
-
     # ------------------------------------------------------------------ Provenance & Disclaimer
     prov = (raw_meta.get("provenance") if isinstance(raw_meta, dict) else None) or provenance()
     git_sha = (prov.get("git") or {}).get("sha") if isinstance(prov, dict) else None
@@ -612,8 +711,11 @@ def render_model_card(
     lines.append("## Provenance")
     lines.append("")
     lines.append(f"- **Tool:** {sparrow_link} `{sparrow_ver}`" + (f" (`{git_sha[:8]}`)" if git_sha else ""))
+    lines.append(f"- **Edit:** `{edit_id[:10]}` (`{short_label}`)")
     lines.append(f"- **Edit lineage:** {lineage_ids}")
     lines.append("- **Recipe metadata:** Full parameters and provenance are bundled in `sparrow_edit.json`.")
+    lines.append("")
+    lines.append("</details>")
     lines.append("")
     lines.append("## Disclaimer")
     lines.append("")

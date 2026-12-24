@@ -127,9 +127,13 @@ def test_render_model_card_full(tmp_path):
     assert "pipeline_tag: image-text-to-text" in md
     assert "- sparrow" in md
     assert "# Tiny-Model-7B-SPARROW" in md
+    # At-a-Glance leads front and center before collapsible technical details
+    assert "## At a Glance (BF16 vs. Original Base Model)" in md
+    assert md.index("## At a Glance") < md.index("<details>")
     # KL1 leads, KLr follows
-    assert md.index("First-token KL") < md.index("Response KL")
+    assert md.index("First-Token KLD") < md.index("Full-Response KLD")
     assert "0.0310" in md and "0.0063" in md
+    assert "`3.500` / `0.550`" in md
     # Refusal, degenerate, multiturn, think, benchmarks
     assert "5/100 (5.0%) · 1 deg" in md
     assert "0/50 (0.0%) (0 unterm)" in md
