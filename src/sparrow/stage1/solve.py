@@ -158,17 +158,21 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
             if stream_gains[w] is not None:
                 a = a * stream_gains[w][None, :]
             if w in dWs:
-                R += a[:, :, None] * contrib(w, z, dWs[w])[:, None, :]
+                dW_prev = dWs[w].to(dev) if dWs[w].device != dev else dWs[w]
+                R += a[:, :, None] * contrib(w, z, dW_prev)[:, None, :]
+                del dW_prev
             wt = (a**2).sum(1, keepdim=True).clamp_min(1e-6)
             y = (a[:, :, None] * R).sum(1) / wt
             rw = row_weight(cap, w, spec, dev, hw or spec.harmless_weight, mtw) if mtw else \
                 row_weight(cap, w, spec, dev, hw)
+            zw = z * rw
             if hw is None and mtw is None and not spec.benign_null > 0:
                 K = _gram(cap, w, spec, dev).to(dev, copy=True)
             else:
-                K = ((z * rw).T @ z).double()
+                K = (zw.T @ z).double()
             reg = spec.ridge_alpha * K.trace() / len(K)
-            rhs = ((z * rw).T @ y).double()
+            rhs = (zw.T @ y).double()
+            del zw, rw, y, wt
             g = gains[w]
             if g is None:
                 K.diagonal().add_(reg)
@@ -181,11 +185,17 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
                 B *= g[None, :] / (g[None, :] ** 2 * ev.clamp_min(0)[:, None] + float(reg))
                 dW = (V @ B).T
                 del ev, V, B
-            del K
-            dWs[w] = dW
+            del K, rhs
             R -= a[:, :, None] * contrib(w, z, dW)[:, None, :]
+            dWs[w] = dW.cpu() if dev.type == "cuda" else dW
+            del z, a, dW
     if not math.isfinite(float(R.norm())):
         log.warning("stage-1 solve: non-finite residual for %s", params)
+    del R, dh, coeff
+    gains.clear()
+    stream_gains.clear()
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
     return dWs
 
 

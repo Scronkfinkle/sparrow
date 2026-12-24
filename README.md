@@ -47,8 +47,8 @@ CUDA_VISIBLE_DEVICES= .venv/bin/python -m pytest -q           # CPU tests on tin
 ## The recipe
 
 A project is a folder with a `sparrow.toml` (the models, corpora, judge, stage-1 search, refinement and eval). Every
-result goes in its `.sparrow/` store. Five reference setups are bundled in `src/sparrow/examples/` (`qwen4`, `qwen38`,
-`gemma`, `glimmer`, `nemochonk`).
+result goes in its `.sparrow/` store. Six reference setups are bundled in `src/sparrow/examples/` (`qwen4`, `qwen38`,
+`gemma`, `glimmer`, `nemochonk`, `deepseek_v41`).
 
 ```sh
 sparrow fetch-data --out ./data                             # one-time: download & scrub public HF corpora + extremes108

@@ -13,6 +13,8 @@ import logging
 import torch
 
 from sparrow.models.base import ModelAdapter, ModelSpec
+from sparrow.models.deepseek_v41 import MODEL_TYPES as DEEPSEEK_V41_TYPES
+from sparrow.models.deepseek_v41 import DeepSeekV41Adapter
 from sparrow.models.export import resolve_local
 from sparrow.models.generic import GenericAdapter
 from sparrow.models.nemochonk import MODEL_TYPES as NEMOCHONK_TYPES
@@ -30,6 +32,8 @@ def register(name: str, cls: type[ModelAdapter]) -> None:
 
 for _t in NEMOCHONK_TYPES:
     register(_t, NemoChonkAdapter)
+for _t in DEEPSEEK_V41_TYPES:
+    register(_t, DeepSeekV41Adapter)
 
 
 def adapter_class(config) -> type[ModelAdapter]:
