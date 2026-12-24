@@ -167,6 +167,7 @@ def test_cli_card_writes_file(tmp_path):
     assert "# Custom" in text
     assert "**[SPARROW](https://github.com/example/sparrow)**" in text
     assert "- **Tool:** [SPARROW](https://github.com/example/sparrow)" in text
+    assert "https://raw.githubusercontent.com/example/sparrow/main/docs/assets/logo.png" in text
 
 
 def test_sparrow_url_detection(monkeypatch, tmp_path):

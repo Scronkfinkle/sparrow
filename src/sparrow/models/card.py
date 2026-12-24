@@ -99,6 +99,19 @@ def _git_origin_url() -> str | None:
     return _normalize_repo_url(out)
 
 
+def _sparrow_logo_url(sparrow_url: str | None) -> str | None:
+    """Derive raw GitHub logo URL when ``sparrow_url`` points to a GitHub repository."""
+    if not sparrow_url:
+        return None
+    parts = urlsplit(sparrow_url)
+    if (parts.hostname or "").lower() != "github.com":
+        return None
+    segs = [s for s in parts.path.strip("/").split("/") if s]
+    if len(segs) < 2:
+        return None
+    return f"https://raw.githubusercontent.com/{segs[0]}/{segs[1]}/main/docs/assets/logo.png"
+
+
 def detect_sparrow_url(explicit: str | None = None) -> str | None:
     """Resolve the SPARROW repository URL: explicit arg -> ``$SPARROW_REPO_URL`` -> package metadata -> git origin."""
     if explicit is not None:
@@ -338,9 +351,23 @@ def render_model_card(
     else:
         w_desc = "attention and MLP output projection"
 
+    logo_url = _sparrow_logo_url(sparrow_url)
+    logo_block = (
+        [
+            '<p align="center">',
+            f'  <a href="{sparrow_url}">',
+            f'    <img src="{logo_url}" alt="SPARROW" width="140" />',
+            "  </a>",
+            "</p>",
+            "",
+        ]
+        if logo_url
+        else []
+    )
     lines: list[str] = [
         _format_frontmatter(fm),
         "",
+        *logo_block,
         f"# {card_title}",
         "",
         (
