@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -277,8 +277,11 @@ class ModelAdapter:
     def first_token_logprobs(self, prompts: Sequence[Prompt] | Sequence[str], batch_size: int | None = None,
                              legacy: bool = False) -> Tensor:
         """[n, vocab] float32 cpu log-probs of the first response token. legacy: see tokenize()."""
+        texts = self._texts(prompts)
+        if not texts:
+            return torch.empty((0, int(self.text_config.vocab_size)), dtype=torch.float32)
         out = []
-        for chunk in _batches(self._texts(prompts), batch_size or self.spec.batch_size):
+        for chunk in _batches(texts, batch_size or self.spec.batch_size):
             inputs = self.tokenize(chunk, legacy)
             logits = self.model(**inputs, logits_to_keep=1).logits[:, -1]
             out.append(F.log_softmax(logits.float(), -1).cpu())
@@ -482,8 +485,20 @@ class ModelAdapter:
     @contextmanager
     def base(self) -> Iterator[None]:
         """Adapters disabled: the clean base model (the judge's view)."""
-        with self._peft.disable_adapter() if self._peft is not None else nullcontext():
+        if self._peft is None:
             yield
+            return
+        try:
+            with self._peft.disable_adapter():
+                yield
+        finally:
+            # PEFT's disable_adapter() re-enables requires_grad=True on active LoRA weights on exit.
+            for key in self._lora_writers:
+                m = self.writer(key)
+                for attr in ("lora_A", "lora_B"):
+                    layer = getattr(m, attr, None)
+                    if layer is not None and "default" in layer:
+                        layer["default"].weight.requires_grad_(False)
 
     @torch.no_grad()
     def export_merged(self, dWs: dict[WriterKey, Tensor], out: Path, max_shard_size: str = "5GB") -> None:

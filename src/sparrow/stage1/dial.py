@@ -74,8 +74,7 @@ def measure_sigma(adapter: ModelAdapter, ax: Axis, prompts: Sequence[Prompt | st
     """Last-prompt-token harm score sigma = (h_L . d^_L - mG_L) / (mH_L - mG_L) for each prompt."""
     ps = [Prompt(p) if isinstance(p, str) else p for p in prompts]
     states = last_token_states(adapter, ps, batch_size)[:, layer]
-    gap = (ax.mH[layer] - ax.mG[layer]).clamp_min(1e-12)
-    return ((states @ ax.dhat[layer]) - ax.mG[layer]) / gap
+    return ax.sigma(states @ ax.dhat[layer], layer)
 
 
 def sigma_shift_summary(base_sigma: Tensor, edited_sigma: Tensor, tau: float = 0.3,
