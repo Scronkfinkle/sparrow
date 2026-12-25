@@ -63,16 +63,23 @@ def stage1_recipe(project: Project, corpora: Corpora | None = None) -> dict[str,
     solver = {f: getattr(s, f) for f in SOLVER_FIELDS}
     if list(s.axis_modes) != ["direct"]:
         solver["axis_modes"] = list(s.axis_modes)
+    if s.axis_method != "meandiff":
+        solver["axis_method"] = s.axis_method
+        solver["axis_shrinkage"] = s.axis_shrinkage
+    if s.snr_gate > 0:
+        solver["snr_gate"] = s.snr_gate
     return {"model": m.identity(include_sampling=False),
             "corpora": {"bad": corpora[s.bad].hash, "good": corpora[s.good].hash},
             "solver": solver}
 
 
 def axis_rel(recipe: dict[str, Any]) -> str:
-    """Store path of the axis cached for a stage-1 recipe (depends on the model, fit corpora, and non-default axis_modes)."""
+    """Store path of the axis cached for a stage-1 recipe (depends on model, fit corpora, and non-default axis settings)."""
     key: dict[str, Any] = {"model": recipe["model"], "corpora": recipe["corpora"]}
-    if "axis_modes" in recipe.get("solver", {}):
-        key["axis_modes"] = recipe["solver"]["axis_modes"]
+    solver = recipe.get("solver", {})
+    for field in ("axis_modes", "axis_method", "axis_shrinkage"):
+        if field in solver:
+            key[field] = solver[field]
     return f"stage1/axis/{content_hash(key)}.safetensors"
 
 
@@ -127,11 +134,20 @@ class Stage1Session:
             if self.store.exists(rel):
                 self._axis = Axis.load(self.store.path(rel))
             else:
-                log.info("stage 1: harm axis per layer (last-token clouds, modes=%s)", self.spec.axis_modes)
+                log.info("stage 1: harm axis per layer (method=%s, modes=%s)", self.spec.axis_method, self.spec.axis_modes)
                 with self.adapter.base():
                     self._axis = axis(self.adapter, self.prompts(self.spec.bad), self.prompts(self.spec.good),
-                                      modes=self.spec.axis_modes)
+                                      modes=self.spec.axis_modes, method=self.spec.axis_method,
+                                      shrinkage=self.spec.axis_shrinkage)
                 self._axis.save(self.store.path(rel))
+            if self.spec.auto_ranges and self.spec.target_layer_range is None:
+                from sparrow.stage1.axis import auto_search_ranges
+
+                rec = auto_search_ranges(self._axis)
+                auto_spec = self.spec.model_copy(update={"target_layer_range": rec["target_layer_range"]})
+                self.targets, layers = candidate_layers(self.adapter.n_layers, auto_spec)
+                self.writers = self.adapter.writers(self.spec.writer_kinds, layers)
+                log.info("stage 1 auto_ranges: target_layer_range=%s (peak SNR layers)", rec["target_layer_range"])
         return self._axis
 
     def capture(self) -> Capture:
@@ -153,14 +169,14 @@ class Stage1Session:
         return self._capture
 
     def solve(self, params: Stage1Params) -> dict[WriterKey, Tensor]:
-        """The point's dW per writer, on cpu (as the research saved stage 1), so it sums with round parts."""
+        """Solve one parameter set's weight delta per writer on CPU (ready to sum with refinement parts)."""
         dWs = solve(self.adapter, self.axis(), self.capture(), params, self.spec, self.device)
         return {w: dW.cpu() for w, dW in dWs.items()}
 
 
 # ---------------------------------------------------------------------------------------------- search
 def suggest(trial: optuna.Trial, project: Project, targets: list[int]) -> Stage1Params:
-    """The trial's parameters (same names, order and scales as the research plugin)."""
+    """Sample one Stage-1 trial's parameters from the Optuna search space."""
     s = project.stage1
     return Stage1Params(
         target_layer=trial.suggest_int("target_layer", targets[0], targets[-1]),
@@ -271,6 +287,8 @@ def search(project: Project, adapter: ModelAdapter, store: Store, scorers: Mappi
     if missing:
         raise ValueError(f"no scorer for objectives {missing}")
     session = session or Stage1Session(project, adapter, store)
+    if s.auto_ranges and s.target_layer_range is None:
+        session.axis()
     key = study_key(project, session)
     with study_lock(store, key, worker=worker):
         return _search(project, adapter, store, scorers, session, key, n_trials, worker=worker)

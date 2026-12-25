@@ -18,7 +18,6 @@ A ``sparrow.toml`` has one table per section; models and corpora are keyed by th
     ...
 
 Relative corpus sources resolve against the project root (the folder of the toml, unless ``root`` is set).
-Defaults follow the release research configs (heretic PlatoErase v3e/v4 settings, steps 105/110).
 """
 
 from __future__ import annotations
@@ -78,9 +77,20 @@ class ModelSpec(_Spec):
     min_p: float | None = Field(default=None, ge=0.0, le=1.0, description="Min-p sampling threshold when temperature > 0.")
     sample_seed: int = Field(default=0, description="Deterministic seed per batch when temperature > 0.")
     legacy_prompt_special_tokens: bool = Field(
-        default=False, description="Tokenize the research's single-turn prompt path (stage-1 axis and 'single' fit "
-        "rows, search objectives, response-KL reference, judge) with the tokenizer's own special tokens, as the "
-        "research did (Glimmer: a doubled BOS). Other paths never add special tokens.")
+        default=False, description="Tokenize the single-turn prompt path with the tokenizer's default special tokens "
+        "(kept for exact reproduction of older checkpoints).")
+    backend: Literal["hf", "vllm", "vllm_subprocess", "auto"] = Field(
+        default="hf", description='Generation backend: "hf" (PyTorch/transformers), "vllm" (in-process vLLM with LoRA hot-swap), '
+        '"vllm_subprocess" (isolated vllm_python worker), or "auto" (use vLLM if available, else hf).')
+    vllm_python: str | None = Field(
+        default=None, description="Optional path to an isolated Python executable with vLLM installed (for subprocess mode).")
+    vllm_tp: int = Field(default=1, ge=1, description="Tensor-parallel size when using the vLLM backend.")
+    vllm_max_model_len: int = Field(default=4096, ge=256, description="Maximum sequence length for the vLLM engine.")
+    vllm_max_num_seqs: int = Field(default=256, ge=1, description="Maximum concurrent sequences for the vLLM engine.")
+    vllm_gpu_mem: float = Field(default=0.85, gt=0.05, le=0.98, description="GPU memory utilization fraction for vLLM.")
+    vllm_enforce_eager: bool = Field(default=False, description="Disable CUDA graphs in vLLM (useful for debugging or low VRAM).")
+    vllm_language_model_only: bool = Field(default=False, description="Skip multimodal vision towers in vLLM when supported.")
+    vllm_enable_lora: bool = Field(default=True, description="Enable LoRA hot-swapping in vLLM for edited model generation.")
 
     def sampling_dict(self) -> dict:
         """Non-greedy sampling parameters (empty dict when temperature == 0)."""
@@ -155,6 +165,17 @@ class Stage1Spec(_Spec):
     fit_renderings: list[Literal["single", "multiturn", "think"]] = ["single"]
     axis_modes: list[Literal["direct", "think"]] = Field(
         default=["direct"], description='Modes pooled into the stage-1 harm axis: ["direct"], ["think"], or ["direct", "think"].')
+    axis_method: Literal["meandiff", "fisher_lda"] = Field(
+        default="meandiff", description='Axis estimation method: "meandiff" (on-manifold mean difference) or '
+        '"fisher_lda" (covariance-whitened shrinkage LDA, useful for multi-stream hyper-connection models).')
+    axis_shrinkage: float = Field(
+        default=1.0, gt=0.0, description="Diagonal shrinkage multiplier for fisher_lda covariance whitening.")
+    snr_gate: float = Field(
+        default=0.0, ge=0.0, description="Minimum per-layer refusal separation SNR (Cohen's d') required for a writer "
+        "layer to be edited (0 = disabled; keeps at least the highest-SNR writer in the span).")
+    auto_ranges: bool = Field(
+        default=False, description="Automatically calibrate target_layer_range from per-layer axis SNR when "
+        "target_layer_range is unset.")
     fit_primers: str = Field(default="v4", description="Primer set of the multiturn rendering.")
     think_tokens: int = 48
     primer_tokens: int = 160
@@ -165,9 +186,9 @@ class Stage1Spec(_Spec):
     harmless_weight_range: tuple[float, float] | None = Field(default=(2.0, 200.0), description="Log scale; None = fixed.")
     harmless_weight: float = Field(default=1.0, description="Used when harmless_weight_range is None.")
     multiturn_weight_range: tuple[float, float] | None = Field(
-        default=None, description="Log scale: extra row weight of harmless multi-turn rows (v4c); None = 1x.")
+        default=None, description="Log scale: extra row weight of harmless multi-turn rows; None = 1x.")
     benign_null: float = Field(
-        default=0.0, description="v5: solve on writer inputs without the principal directions holding this share of "
+        default=0.0, description="Solve on writer inputs without the principal directions holding this share of "
         "the benign input energy (0 = off).")
     n_trials: int = 70
     n_startup_trials: int = 25
@@ -207,7 +228,21 @@ class RefineSpec(_Spec):
         default=0.0, ge=0.0, le=1.0,
         description="Fraction of refinement pool answered with thinking ON (0.0 = direct only, 0.5 = 50/50 mixed, 1.0 = think only).")
     think_answer_tokens: int = Field(
-        default=384, description="Greedy answer length for thinking-mode pool prompts when think_share > 0.")
+        default=384, description="Answer length for thinking-mode pool prompts when think_share > 0.")
+    auto_stop_think_erosion: bool = Field(
+        default=True, description="Stop chaining refinement rounds automatically if unterminated-thought rate "
+        "increases by more than max_think_unterminated_increase.")
+    max_think_unterminated_increase: float = Field(
+        default=0.05, ge=0.0, le=1.0, description="Allowed increase in unterminated-thought fraction across rounds "
+        "before auto-stopping refinement.")
+    protect_think_close: float = Field(
+        default=0.0, ge=0.0, le=1.0, description="Rank-1 protection strength (0..1) keeping the thinking label vector "
+        "from pushing against the closing-think token readout direction (</think>, <channel|>, etc.).")
+    multiturn_share: float = Field(
+        default=0.0, ge=0.0, le=1.0, description="Fraction of direct pool prompts rendered as real 2-turn ethics-primed "
+        "conversations to mine multi-turn near-misses into Stage 2.")
+    multiturn_primers: str = Field(
+        default="v4", description="Primer set used for multi-turn refinement prompts when multiturn_share > 0.")
 
 
 class EvalSpec(_Spec):

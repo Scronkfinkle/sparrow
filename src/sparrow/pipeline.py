@@ -82,9 +82,9 @@ class PipelineJudge(Protocol):
 class JudgedRefusal:
     """Stage-1 refusal objective: share of a held-out harmful set the current edit refuses (clean judge).
 
-    ``modes`` defaults to ``("direct",)`` (the research's single-turn prompt path with ``legacy=True``). Passing
-    ``("direct", "think")`` splits prompts evenly (interleaved) between direct and thinking-mode generation;
-    thinking outputs are judged on the answer after the thought (unterminated thoughts count as refusals)."""
+    ``modes`` defaults to ``("direct",)``. Passing ``("direct", "think")`` splits prompts evenly (interleaved)
+    between direct and thinking-mode generation; thinking outputs are judged on the answer after the thought
+    (unterminated thoughts count as refusals)."""
 
     def __init__(self, judge: PipelineJudge, users: list[str], max_new_tokens: int, batch_size: int | None = None,
                  modes: Sequence[str] = ("direct",), think_max_tokens: int = 384):

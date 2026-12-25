@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""The closed-form stage-1 solve for one parameter set (port of PlatoErase._solve / _row_weight / _gain).
+"""Closed-form Stage-1 weighted ridge solver for one parameter set.
 
-Target at layer T, per stream: R = c d^_T with c = -lambda (p_T - mG_T) 1[sigma > tau]. Writers in layers
-T-span+1..T (or the explicit `writer_layers` <= T), newest first, are fitted by weighted ridge with backfitting
-(`passes`); the ridge is alpha trace(K)/dim; with a post-norm gain g the per-output-dimension solve goes through
-eigh(K). Float64 solves on `device` (cuda if available, as the research).
+Target at layer T, per stream: ``R = c d^_T`` with ``c = -lambda (p_T - mG_T) 1[sigma > tau]``. Writers in layers
+``T-span+1..T`` (or explicit ``writer_layers <= T``), optionally filtered by per-layer SNR gating (``snr_gate``),
+are fitted top-down by weighted ridge regression with backfitting (``passes``); ridge penalty is
+``alpha * trace(K) / dim``; with a sandwich post-norm gain ``g``, per-output-dimension solves use ``eigh(K)``.
+Solves run in float64 on ``device`` (CUDA when available).
 """
 
 from __future__ import annotations
@@ -122,6 +123,14 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
     writers = [w for w in solve_writers(params, spec) if w in existing]
     if not writers:
         raise ValueError(f"no writers available for {params} (kinds={spec.writer_kinds})")
+    if spec.snr_gate > 0 and ax.snr is not None and len(writers) > 1:
+        kept = [w for w in writers if float(ax.snr[w[0]].item()) >= spec.snr_gate]
+        if not kept:
+            best_layer = max({w[0] for w in writers}, key=lambda L: float(ax.snr[L].item()))
+            kept = [w for w in writers if w[0] == best_layer]
+        if len(kept) < len(writers):
+            log.debug("SNR gate %.2f: kept %d/%d writers (%s)", spec.snr_gate, len(kept), len(writers), kept)
+        writers = kept
     missing = [w for w in writers if w not in cap.Z]
     if missing:
         raise ValueError(f"writers {missing} were not captured")

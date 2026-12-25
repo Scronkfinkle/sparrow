@@ -63,7 +63,7 @@ split = "train"
 source = "extremes108/harmless"
 split = "train"
 
-# The release corpus (PlatoErase defaults; the release stage 1 was fit on it).
+# Standard public release corpus slice.
 [corpora.release_bad]
 source = "mlabonne/harmful_behaviors"
 split = "train[:400]"

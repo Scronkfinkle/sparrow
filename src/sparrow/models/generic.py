@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""The default adapter: finds layers, writers, streams and norms by module names (port of plato/heretic_plugin.py).
+"""The default model adapter: discovers decoder layers, writers, residual streams, and norms by module structure.
 
 Covers dense pre-norm models (Qwen3, Llama), sandwich-norm models (Gemma 2-4 with `layer_scalar`, Muse Glimmer's
 centered norm), MoE blocks with a gated shared expert (the shared expert's down projection is the "mlp" writer)

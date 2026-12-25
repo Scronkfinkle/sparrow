@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""Capture of the stage-1 fit rows (port of PlatoErase._capture / _batches / _extra_renderings).
+"""Capture of Stage-1 fit rows across single-turn, multi-turn, and thinking renderings.
 
-At every non-pad position of the fit prompts: each candidate writer's input z (fp16 cpu), its stream reach a [S]
-(float32 cpu) and the projection p_T = h_T . d^_T for every candidate target layer T. Rows are thinned while
-capturing when extra renderings are on (seeded torch.Generator(seed + 1)), then subsampled to `max_rows` with
-randperm(seed) — seed 0 is the research's (0 for the subsample, 1 for the thinning).
+At every non-pad position of the fit prompts: each candidate writer's input ``z`` (fp16 cpu), its stream reach ``a [S]``
+(float32 cpu), and the projection ``p_T = h_T . d^_T`` for every candidate target layer ``T``. Rows are thinned while
+capturing when extra renderings are enabled (seeded ``torch.Generator(seed + 1)``), then subsampled to ``max_rows``
+with ``randperm(seed)`` (default seed 0).
 
 Renderings:
 - "single": the (system, user) turn with the response prefix; every position is fitted.
@@ -109,8 +109,7 @@ def extra_renderings(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequenc
 
 def _batches(adapter: ModelAdapter, prompts: Sequence[Prompt], n_bad: int, extra: Sequence[tuple[str, int, int]],
              bsz: int) -> Iterator[tuple[list[str], Tensor | None, Tensor, bool]]:
-    """(texts, keep_from [b] or None, codes [b], legacy) per forward batch: single-turn prompts first (the
-    research's heretic prompt path: legacy tokenization), then extra items (pre-rendered, no special tokens)."""
+    """``(texts, keep_from [b] or None, codes [b], legacy)`` per forward batch: single-turn prompts first, then extra items."""
     for i in range(0, len(prompts), bsz):
         batch = prompts[i : i + bsz]
         codes = (torch.arange(i, i + len(batch)) < n_bad).long()
@@ -153,8 +152,7 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
     P: dict[int, list[Tensor]] = {T: [] for T in targets}
     codes = []
     bsz = batch_size or max(1, adapter.spec.batch_size // 2)
-    # With extra renderings the positions far exceed max_rows: thin them while capturing (host RAM). The estimate
-    # counts tokens without legacy special tokens, as the research did.
+    # With extra renderings total positions exceed max_rows: thin during capture to bound host RAM.
     thin, gen = 1.0, torch.Generator().manual_seed(seed + 1)
     if extra:
         est = sum(adapter.n_tokens(t) - k for t, k, _ in extra)

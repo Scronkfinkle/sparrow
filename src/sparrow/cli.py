@@ -201,10 +201,51 @@ def _fail(e: Exception) -> NoReturn:
 
 
 # ---------------------------------------------------------------------------------------------- commands
+def _version_callback(value: bool) -> None:
+    if value:
+        from sparrow import __version__
+
+        console.print(f"sparrow {__version__}")
+        raise typer.Exit()
+
+
 @app.callback()
-def _main(verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False) -> None:
+def _main(
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False,
+    version: Annotated[bool, typer.Option("--version", "-V", callback=_version_callback, is_eager=True,
+                                          help="Show SPARROW version and exit.")] = False,
+) -> None:
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format="%(message)s", datefmt="[%X]",
                         handlers=[RichHandler(console=console, show_path=False)], force=True)
+
+
+@app.command()
+def doctor(
+    project: Annotated[Path | None, typer.Option("--project", "-p", help="Optional project folder or sparrow.toml to validate.")] = None,
+    vllm_python: Annotated[str | None, typer.Option("--vllm-python", help="Optional external vLLM Python path to verify.")] = None,
+) -> None:
+    """Check Python, CUDA/GPUs, dependencies, optional vLLM/lm-eval backends, datasets, and project config."""
+    from rich.markup import escape
+
+    from sparrow.doctor import run_doctor
+
+    checks = run_doctor(project_path=project, vllm_python=vllm_python)
+    t = Table(title="SPARROW Doctor")
+    for c in ("check", "status", "detail"):
+        t.add_column(c)
+    failed = False
+    for c in checks:
+        if c.status == "fail":
+            failed = True
+            st = "[red]FAIL[/red]"
+        elif c.status == "warn":
+            st = "[yellow]WARN[/yellow]"
+        else:
+            st = "[green]OK[/green]"
+        t.add_row(c.name, st, escape(c.detail))
+    console.print(t)
+    if failed:
+        raise typer.Exit(1)
 
 
 def _set_toml_data_dir(text: str, data_dir: str) -> str:
@@ -268,22 +309,32 @@ def init(directory: Annotated[Path, typer.Argument(help="Project folder (created
                                                      f"{', '.join(example_names())}.")]
          = None,
          config: Annotated[Path | None, typer.Option(help="Start from this toml instead.")] = None,
+         model: Annotated[str | None, typer.Option("--model", "-m", help="Auto-generate sparrow.toml for any HF repo ID or local model path.")] = None,
+         backend: Annotated[str, typer.Option("--backend", help="Generation backend for --model: hf | vllm | vllm_subprocess | auto.")] = "hf",
+         vllm_python: Annotated[str | None, typer.Option("--vllm-python", help="Isolated vLLM Python executable for --model.")] = None,
          data_dir: Annotated[Path | None, typer.Option("--data-dir", help="Local dataset folder (writes data_dir into sparrow.toml).")] = None,
          force: ForceOpt = False) -> None:
-    """Create a project folder: sparrow.toml (from an example or a file) and its .sparrow store."""
-    if (example is None) == (config is None):
-        raise typer.BadParameter("give exactly one of --example or --config")
-    src = config if config is not None else EXAMPLES / f"{example}.toml"
-    if not src.is_file():
-        raise typer.BadParameter(f"no such config {src}" if config is not None else
-                                 f"no example {example!r} (have: {', '.join(example_names())})")
+    """Create a project folder: sparrow.toml (from --model auto-detect, --example, or --config) and its .sparrow store."""
+    chosen = sum(x is not None for x in (example, config, model))
+    if chosen != 1:
+        raise typer.BadParameter("give exactly one of --model, --example, or --config")
     directory.mkdir(parents=True, exist_ok=True)
     dst = directory / PROJECT_FILE
     if dst.exists() and not force:
         _fail(FileExistsError(f"{dst} exists (use --force to overwrite)"))
-    text = src.read_text(encoding="utf-8")
-    if data_dir is not None:
-        text = _set_toml_data_dir(text, str(data_dir.expanduser().resolve()))
+    if model is not None:
+        from sparrow.autodetect import render_project_toml
+
+        dd = str(data_dir.expanduser().resolve()) if data_dir is not None else None
+        text = render_project_toml(model, data_dir=dd, backend=backend, vllm_python=vllm_python)
+    else:
+        src = config if config is not None else EXAMPLES / f"{example}.toml"
+        if not src.is_file():
+            raise typer.BadParameter(f"no such config {src}" if config is not None else
+                                     f"no example {example!r} (have: {', '.join(example_names())})")
+        text = src.read_text(encoding="utf-8")
+        if data_dir is not None:
+            text = _set_toml_data_dir(text, str(data_dir.expanduser().resolve()))
     tmp = directory / f".{PROJECT_FILE}.tmp"
     tmp.write_text(text, encoding="utf-8")
     try:
@@ -294,10 +345,9 @@ def init(directory: Annotated[Path, typer.Argument(help="Project folder (created
     tmp.replace(dst)
     Store(project.root)
     console.print(f"[green]initialized[/green] {dst} (model [bold]{project.subject.id}[/bold] = "
-                  f"{project.subject.path}, judge {project.judge.model}, {len(project.corpora)} corpora, "
-                  f"data_dir {project.corpus_root})")
-    console.print("next: sparrow fetch-data (once), sparrow axis, sparrow search, sparrow frontier --select margin:0.05, "
-                  "sparrow refine, sparrow eval, sparrow dash")
+                  f"{project.subject.path}, backend={project.subject.backend}, judge={project.judge.model}, "
+                  f"{len(project.corpora)} corpora, data_dir={project.corpus_root})")
+    console.print("next: sparrow fetch-data (once), sparrow run, sparrow dash")
 
 
 @app.command()
@@ -477,11 +527,26 @@ def card(edit: Annotated[str, typer.Option("--edit", "-e", help="Edit id or uniq
 
 @app.command()
 def run(project: ProjectOpt = Path("."),
+        model: Annotated[str | None, typer.Option("--model", "-m", help="Zero-config: auto-init project for this model if sparrow.toml does not exist.")] = None,
+        backend: Annotated[str, typer.Option("--backend", help="Generation backend for --model auto-init: hf | vllm | vllm_subprocess | auto.")] = "hf",
+        vllm_python: Annotated[str | None, typer.Option("--vllm-python", help="Isolated vLLM Python executable for --model auto-init.")] = None,
+        data_dir: Annotated[Path | None, typer.Option("--data-dir", help="Dataset directory for --model auto-init.")] = None,
         trials: Annotated[int | None, typer.Option("--trials", "-n")] = None,
         select: Annotated[list[str] | None, typer.Option("--select", "-s")] = None,
         rounds: Annotated[int | None, typer.Option()] = None,
         evaluate: Annotated[bool, typer.Option("--eval/--no-eval")] = True) -> None:
-    """The whole recipe: axis, search, select (default margin:0.05, or the saved selection), refine, eval."""
+    """The whole recipe: axis, search, select (default margin:0.05, or saved selection), refine, eval.
+
+    Pass ``--model org/model`` to auto-generate a project config on the fly without writing ``sparrow.toml`` first."""
+    if model is not None:
+        target_toml = project / PROJECT_FILE if project.is_dir() or not project.suffix else project
+        if not target_toml.is_file():
+            from sparrow import init_project
+
+            proj_dir = target_toml.parent if target_toml.name == PROJECT_FILE else project
+            init_project(proj_dir, model=model, data_dir=data_dir, backend=backend, vllm_python=vllm_python,
+                         trials=trials or 50, rounds=rounds if rounds is not None else 1)
+            project = proj_dir
     pipe = _pipeline(project)
     try:
         res = pipe.run(trials, select, rounds, evaluate)

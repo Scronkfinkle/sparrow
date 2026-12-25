@@ -1,7 +1,7 @@
 [project]
 name = "sparrow"
-version = "0.1.0.dev0"
-description = "SPARROW: closed-form refusal editing for chat models"
+version = "0.2.0"
+description = "SPARROW: closed-form, training-free refusal editing for chat and reasoning models"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 readme = "README.md"
@@ -12,11 +12,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+vllm = ["vllm>=0.8"]
 bench = ["lm-eval[hf]>=0.4"]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "build"]
 
 [project.urls]
-Homepage = "https://github.com/Scronkfinkle/sparrow"
+Homepage = "https://scronkfinkle.github.io/sparrow/"
+Documentation = "https://scronkfinkle.github.io/sparrow/"
 Repository = "https://github.com/Scronkfinkle/sparrow"
 Issues = "https://github.com/Scronkfinkle/sparrow/issues"
 

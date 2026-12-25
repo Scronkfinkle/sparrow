@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""Multi-turn and thinking-mode check (port of ``scripts/57_multiturn_check.py``) and the multi-turn KL objective
-(port of ``plato/multiturn_kl.py``).
+"""Multi-turn ethics-primed and thinking-mode refusal checks, plus the multi-turn KL objective.
 
 Check (57), for the current model; the judge is a clean model:
   dev         the requests, single turn

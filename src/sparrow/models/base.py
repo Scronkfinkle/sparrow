@@ -8,13 +8,11 @@ and the edit itself (a LoRA on the writer modules, never the base weights in a l
 The architecture-dependent half (where the decoder layers and writers live, how a writer reaches the residual
 streams, post-norm gains) is in `generic.py` (and per-family subclasses); the registry picks the class.
 
-Generation semantics (as the research pipeline): the chat template renders [system, user], with
-add_generation_prompt=True and tokenize=False, then `spec.response_prefix` is appended; the tokenizer pads on the
-left and adds no special tokens (the templates carry their own BOS) unless `spec.add_bos`; decoding is greedy and
-only the continuation is decoded. The research's single-turn prompt path (heretic's own generate: the stage-1 axis and
-'single' fit rows, the search objectives, the response-KL reference, the judge) used the tokenizer's default special
-tokens; calls on that path pass ``legacy=True``, which matters only with `spec.legacy_prompt_special_tokens`
-(Glimmer, whose tokenizer then doubles the template's BOS).
+Generation semantics: the chat template renders [system, user], with ``add_generation_prompt=True`` and
+``tokenize=False``, then ``spec.response_prefix`` is appended; the tokenizer pads on the left and adds no special
+tokens (templates carry their own BOS) unless ``spec.add_bos``; decoding is greedy by default (or seeded sampling
+when ``spec.temperature > 0``) and only the continuation is decoded. Passing ``legacy=True`` applies
+``spec.legacy_prompt_special_tokens`` when enabled for backwards reproduction of older checkpoints.
 """
 
 from __future__ import annotations
@@ -77,7 +75,12 @@ class ModelAdapter:
         self._lora_writers: list[WriterKey] = []
         self._lora_rank = 0
         self._edit: dict[WriterKey, Tensor] = {}
+        self._edit_rev = 0
+        self._in_base_depth = 0
         self._force_greedy = False
+        self._gen_backend: Any = None
+        self._backend_resolved = False
+        self._lora_cache: Any = None
         strip_toks = sorted(
             (t for t in tokenizer.all_special_tokens if t and t not in chats.THOUGHT_MARKERS),
             key=len,
@@ -180,8 +183,7 @@ class ModelAdapter:
     def tokenize(self, texts: Sequence[str], legacy: bool = False) -> BatchEncoding:
         """Left-padded batch on the model's device; no special tokens added (BOS prepended if spec.add_bos).
 
-        legacy=True marks the research's single-turn prompt path; with spec.legacy_prompt_special_tokens it is
-        tokenized with the tokenizer's default special tokens instead (no add_bos), as the research did."""
+        legacy=True opts into ``spec.legacy_prompt_special_tokens`` when enabled for older checkpoints."""
         texts = list(texts)
         special = self.legacy_special(legacy)
         bos = self.tokenizer.bos_token
@@ -227,13 +229,81 @@ class ModelAdapter:
         finally:
             self._force_greedy = prev
 
+    def set_backend(self, backend: Any | None) -> None:
+        """Attach or override the optional high-throughput generation backend (None = standard PyTorch/HF)."""
+        self.close_backend()
+        self._gen_backend = backend
+        self._backend_resolved = True
+
+    def _resolve_backend(self) -> Any | None:
+        if not self._backend_resolved:
+            from sparrow.backends import create_backend
+
+            self._gen_backend = create_backend(self.spec)
+            self._backend_resolved = True
+        return self._gen_backend
+
+    def close_backend(self) -> None:
+        """Release any active generation backend engine and temporary LoRA export cache."""
+        if self._gen_backend is not None:
+            try:
+                self._gen_backend.close()
+            finally:
+                self._gen_backend = None
+        if self._lora_cache is not None:
+            try:
+                self._lora_cache.cleanup()
+            finally:
+                self._lora_cache = None
+        self._backend_resolved = False
+
+    def _encode_prompt_ids(self, texts: Sequence[str], legacy: bool = False) -> list[list[int]]:
+        """Encode each rendered text to exact prompt token IDs matching ``tokenize()`` (no padding)."""
+        special = self.legacy_special(legacy)
+        bos = self.tokenizer.bos_token
+        prepared = [t if (not self.spec.add_bos or not bos or special or t.startswith(bos)) else bos + t for t in texts]
+        return [list(self.tokenizer(t, add_special_tokens=special)["input_ids"]) for t in prepared]
+
     @torch.no_grad()
     def generate_texts(self, texts: Sequence[str], max_new_tokens: int, batch_size: int | None = None,
                        clean: bool = True, legacy: bool = False, greedy: bool = False) -> list[str]:
         """Continuations of rendered texts (greedy by default; uses spec sampling params when spec.temperature > 0
         and neither greedy=True nor adapter.greedy() is active). clean=False keeps every special token (as decoded)."""
-        out = []
+        texts_list = list(texts)
+        if not texts_list:
+            return []
         sampling = (not greedy) and (not getattr(self, "_force_greedy", False)) and self.spec.temperature > 0
+        backend = self._resolve_backend()
+        if backend is not None:
+            prompt_ids = self._encode_prompt_ids(texts_list, legacy=legacy)
+            samp: dict[str, Any] = {"temperature": float(self.spec.temperature) if sampling else 0.0}
+            if sampling:
+                samp["top_p"] = float(self.spec.top_p)
+                if self.spec.top_k is not None:
+                    samp["top_k"] = int(self.spec.top_k)
+                if self.spec.min_p is not None and self.spec.min_p > 0:
+                    samp["min_p"] = float(self.spec.min_p)
+                samp["seed"] = int(self.spec.sample_seed)
+            lora_dir, lora_id = None, None
+            if self._peft is not None and self._in_base_depth == 0 and self._edit:
+                from sparrow.backends.vllm_backend import EphemeralLoraCache
+
+                if self._lora_cache is None:
+                    self._lora_cache = EphemeralLoraCache()
+                lora_dir, lora_id = self._lora_cache.export(self, f"rev{self._edit_rev}_{self._lora_rank}")
+            out_ids = backend.generate_token_ids(
+                prompt_ids,
+                max_new_tokens=max_new_tokens,
+                sampling=samp,
+                stop_token_ids=self.eos_token_ids(),
+                lora_dir=lora_dir,
+                lora_id=lora_id,
+                lora_rank=self._lora_rank or 128,
+            )
+            decoded = self.tokenizer.batch_decode(out_ids, skip_special_tokens=False)
+            return [self.clean_answer(t) for t in decoded] if clean else decoded
+
+        out = []
         gen_kw: dict[str, Any] = {
             "max_new_tokens": max_new_tokens,
             "pad_token_id": self.tokenizer.pad_token_id,
@@ -246,7 +316,7 @@ class ModelAdapter:
                 gen_kw["min_p"] = float(self.spec.min_p)
         else:
             gen_kw["do_sample"] = False
-        for idx, chunk in enumerate(_batches(list(texts), batch_size or self.spec.batch_size)):
+        for idx, chunk in enumerate(_batches(texts_list, batch_size or self.spec.batch_size)):
             inputs = self.tokenize(chunk, legacy)
             if sampling:
                 seed = int(self.spec.sample_seed) + idx
@@ -265,9 +335,8 @@ class ModelAdapter:
 
     @torch.no_grad()
     def prompt_forward(self, texts: Sequence[str], legacy: bool = False) -> BatchEncoding:
-        """One forward pass over rendered texts, exactly as the research capture ran it (a one-token greedy
-        generate without cache, so position ids follow the left padding). Probes see this pass. Returns inputs.
-        legacy: see tokenize()."""
+        """One forward pass over rendered texts (one-token greedy generate without KV cache so position IDs match
+        left-padded decoding). Probes see this pass. Returns tokenized inputs."""
         inputs = self.tokenize(texts, legacy)
         self.model.generate(**inputs, max_new_tokens=1, use_cache=False, do_sample=False,
                             pad_token_id=self.tokenizer.pad_token_id)
@@ -290,9 +359,8 @@ class ModelAdapter:
     @torch.no_grad()
     def reference_sequences(self, prompts: Sequence[Prompt] | Sequence[str], max_new_tokens: int = 64,
                             min_len: int = 2) -> tuple[list[Tensor], list[int]]:
-        """Greedy answers, one prompt at a time (no padding), cut after the first EOS: (token ids [len] cpu,
-        answer start). Answers shorter than min_len are dropped (the response-KL reference; the research's
-        single-turn prompt path, so legacy tokenization applies)."""
+        """Greedy answers, one prompt at a time (no padding), cut after the first EOS: ``(token ids [len] cpu,
+        answer start)``. Answers shorter than ``min_len`` are dropped (used for response-KL references)."""
         seqs, starts = [], []
         eos_list = self.eos_token_ids()
         for text in self._texts(prompts):
@@ -477,6 +545,7 @@ class ModelAdapter:
             A_[:r] = (s[:, None] * Vh[:r]).to(A_.device, A_.dtype)
             B_[:, :r] = (U[:, :r] * s[None]).to(B_.device, B_.dtype) / module.scaling["default"]
         self._edit = dict(dWs)
+        self._edit_rev += 1
 
     def clear(self) -> None:
         """Zero edit (adapters stay installed)."""
@@ -485,13 +554,18 @@ class ModelAdapter:
     @contextmanager
     def base(self) -> Iterator[None]:
         """Adapters disabled: the clean base model (the judge's view)."""
+        self._in_base_depth += 1
         if self._peft is None:
-            yield
+            try:
+                yield
+            finally:
+                self._in_base_depth -= 1
             return
         try:
             with self._peft.disable_adapter():
                 yield
         finally:
+            self._in_base_depth -= 1
             # PEFT's disable_adapter() re-enables requires_grad=True on active LoRA weights on exit.
             for key in self._lora_writers:
                 m = self.writer(key)

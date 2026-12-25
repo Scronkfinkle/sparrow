@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""Drift from the base model: first-token KL and response KL (ports of 105_unsup ``first_lp``/``run_eval`` and
-``plato/response_kl.py``; the references as built in 102_label_fit / 103_label_replicate).
+"""Distribution drift from the base model: first-token KL (KL1) and multi-token response KL (KLr).
 
 - First-token KL (``kl_first`` / KL1): KL(base || current) of the first response token on harmless prompts,
   ``F.kl_div(lp, ref, reduction="batchmean", log_target=True)``. Standard community/Heretic yardstick for

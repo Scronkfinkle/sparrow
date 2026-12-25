@@ -1,20 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 the SPARROW authors
-"""Fold a per-layer label vector into attention-output weights (port of `plato/sparrow_vec.FoldVector`).
+"""Fold per-layer label vectors into attention-output weights via closed-form weighted ridge regression.
 
-Each band layer L's attention output projection gets a closed-form weight change (the stage-1 ridge: stream reach,
-row weights, ridge relative to trace(K)/dim, post-norm gain, backfitting passes) so that, on the answer positions of
-ever-refused items, it adds s * v_L to layer L's output; on the other items the target is 0 and those rows weigh
-hw. Each layer is solved on its own (span 1, one capture, first order).
+Each band layer L's attention output projection gets a closed-form weight change (using the Stage-1 weighted ridge
+solver: stream reach, row weights, scale-invariant ridge penalty, post-norm gain, backfitting passes) so that on
+ever-refused answer positions it adds ``s * v_L`` to layer L's output while benign rows target 0 with weight ``hw``.
 
     fv = FoldVector(adapter, V, items)        # after the parent edit is written
     dW = fv.fold(s=1.0, hw=30.0)
     write_total(adapter, dW1, dW)
-
-As in the research (which borrowed PlatoErase._capture / _solve), the solve is the stage-1 solver with a per-layer
-axis built from v_L (d^ = v^, mG = 0, mH = 1, projection -(s|v|) flag, strength 1, gate 0, span 1). The capture of
-pre-rendered answer items is `capture_items` below (the stage-1 capture loop for extra items; op order, dtypes and
-seeds unchanged).
 """
 
 from __future__ import annotations
