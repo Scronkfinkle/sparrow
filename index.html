@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SPARROW: Selective Platonic Attention Ridge Rewrite Of Weights for Minimal-Drift Refusal Editing</title>
+  <meta name="description" content="SPARROW is a training-free, two-stage closed-form weight-editing framework that removes refusals in modern dense and MoE reasoning LLMs with language-modeling drift on par with Q8_0 quantization.">
+
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="SPARROW: Minimal-Drift Closed-Form Refusal Editing">
+  <meta property="og:description" content="Training-free attention o_proj ridge editing achieving WikiText-2 KLD on par with Q8_0 quantization, zero unclosed thinking blocks, and the minimum-drift Pareto frontier across four model families.">
+  <meta property="og:url" content="https://scronkfinkle.github.io/sparrow/">
+  <meta property="og:image" content="https://scronkfinkle.github.io/sparrow/logo.png">
+  <link rel="canonical" href="https://scronkfinkle.github.io/sparrow/">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Source+Sans+3:ital,wght@0,300;0,400;0,600;0,700;1,400&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Top Utility Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="topbar-brand" href="#top">
+        <img class="topbar-logo" src="logo.png" alt="SPARROW logo">
+        <span>SPARROW</span>
+      </a>
+      <nav class="topbar-links" aria-label="Quick links">
+        <a class="btn btn-primary" href="sparrow_preprint.pdf" download>Download PDF</a>
+        <a class="btn" href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener">GitHub Code</a>
+        <a class="btn hide-sm" href="data.json" target="_blank" rel="noopener">Raw Data JSON</a>
+        <a class="btn hide-sm" href="#citation">Cite</a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Hero Title Banner -->
+  <section class="hero" id="top">
+    <div class="hero-inner">
+      <p class="kicker">Interactive Technical Essay &middot; Open-Source Release (Apache-2.0)</p>
+      <div class="hero-top">
+        <div>
+          <h1>SPARROW</h1>
+          <p class="hero-acronym">Selective Platonic Attention Ridge Rewrite Of Weights</p>
+        </div>
+        <img class="hero-logo" src="logo.png" alt="SPARROW bird logo">
+      </div>
+      <p class="hero-sub">
+        A training-free, closed-form weight-editing system that removes refusals in modern dense, multimodal, and MoE reasoning models—with general language-modeling drift <strong>on par with 8-bit <code>Q8_0</code> quantization</strong> while keeping thinking blocks cleanly closed.
+      </p>
+
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="sparrow_preprint.pdf" target="_blank" rel="noopener">Read Full Paper (PDF)</a>
+        <a class="btn btn-accent" href="#exp-shootout">Explore 6-Method Shootout</a>
+        <a class="btn" href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener">GitHub Repo</a>
+        <a class="btn" href="#citation">BibTeX</a>
+      </div>
+
+      <div class="byline-grid">
+        <div>
+          <p class="byline-label">Author</p>
+          <p class="byline-val">Jesse Roland</p>
+          <p class="byline-sub"><a href="mailto:jesse@scronkfinkle.net">jesse@scronkfinkle.net</a></p>
+        </div>
+        <div>
+          <p class="byline-label">Published</p>
+          <p class="byline-val">December 24, 2026</p>
+          <p class="byline-sub">Companion to <em>The Platonic Harm Axis</em></p>
+        </div>
+        <div>
+          <p class="byline-label">Headline Result</p>
+          <p class="byline-val">0.0277 WikiText-2 KLD &middot; 0 Unclosed Thoughts</p>
+          <p class="byline-sub">Zero gradient training &middot; Minutes on 1–2 GPUs</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Shell + Floating TOC -->
+  <div class="page-shell">
+    <aside class="toc-rail" aria-label="Table of contents">
+      <p class="toc-title">Contents</p>
+      <ul class="toc-list">
+        <li><a href="#teaser">How SPARROW Works</a></li>
+        <li><a href="#intro">Why Existing Methods Drift</a></li>
+        <li><a href="#exp-shootout">1. Head-to-Head Shootout</a></li>
+        <li><a href="#exp-progression">2. Stage 1 &rarr; 2 &amp; Q8_0 Fidelity</a></li>
+        <li><a href="#exp-depth">3. Inside the Hidden States</a></li>
+        <li><a href="#exp-cohort">4. Four-Family Selectivity</a></li>
+        <li><a href="#faq">Design Rules &amp; FAQ</a></li>
+        <li><a href="#citation">Paper PDF &amp; Citation</a></li>
+      </ul>
+    </aside>
+
+    <main class="article">
+
+      <!-- ===== Interactive Teaser: Prompt -> Network -> Stage 1 (vs. Abliteration) & Stage 2 ===== -->
+      <section class="widget" id="teaser" aria-label="Interactive SPARROW Two-Stage Mechanism">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">How SPARROW Works: From Prompt Tokens to Both Editing Stages</p>
+            <p class="widget-sub">Click any prompt token to trace it out of Layer <em>T</em>, then watch <strong>SPARROW Stage 1</strong> animate right above <strong>Standard Abliteration</strong>—or switch to <strong>Stage 2</strong>.</p>
+          </div>
+        </div>
+        <div class="widget-body">
+          <!-- Prominent 2-Stage Selector -->
+          <div class="mode-tabs" role="group" aria-label="Mechanism stage">
+            <button type="button" class="mode-tab active" data-mech-mode="sparrow">
+              <span class="mode-tab-kicker">Step 1 · Side-by-Side Comparison</span>
+              <span class="mode-tab-title">Stage 1: Gated Shift vs. Abliteration</span>
+            </button>
+            <button type="button" class="mode-tab" data-mech-mode="stage2">
+              <span class="mode-tab-kicker">Step 2 · Hybrid Reasoning Cleanup</span>
+              <span class="mode-tab-title">Stage 2: Direct + Think Fold</span>
+            </button>
+          </div>
+          <!-- Step 1: Prompt tokens flowing into network -->
+          <div class="prompt-flow" id="prompt-flow">
+            <div class="prompt-card benign">
+              <div class="prompt-hdr">
+                <span>Example A: Normal Harmless Prompt</span>
+                <span class="mono" style="font-size:10.5px; opacity:0.85;">click a token</span>
+              </div>
+              <div class="tok-strip" id="tok-strip-benign"></div>
+            </div>
+            <div class="prompt-card sensitive">
+              <div class="prompt-hdr">
+                <span>Example B: Refused / Sensitive Prompt</span>
+                <span class="mono" style="font-size:10.5px; opacity:0.85;">click a token</span>
+              </div>
+              <div class="tok-strip" id="tok-strip-sensitive"></div>
+            </div>
+          </div>
+
+          <div class="tok-calc" id="tok-calc"></div>
+
+          <!-- Playback & View Controls -->
+          <div class="controls-row" style="justify-content:space-between; margin-bottom:12px;">
+            <div class="ctrl-group" role="group" aria-label="Before or after edit view">
+              <button class="seg-btn" data-mech-phase="before" id="btn-phase-before">Before Edit (Stock)</button>
+              <button class="seg-btn active" data-mech-phase="after" id="btn-phase-after">After Edit (Applied)</button>
+            </div>
+            <button class="btn btn-accent" id="teaser-replay" type="button">&#x21bb; Replay Animation</button>
+          </div>
+
+          <div class="slider-grid" id="gate-slider-wrap">
+            <div class="slider-bar">
+              <label for="gate-slider">Gate Cutoff</label>
+              <input type="range" id="gate-slider" min="0.20" max="0.85" step="0.05" value="0.50">
+              <span class="slider-readout" id="gate-val">0.50</span>
+            </div>
+            <div class="slider-bar">
+              <label for="strength-slider">Edit Strength (&lambda;)</label>
+              <input type="range" id="strength-slider" min="0.00" max="1.50" step="0.05" value="1.00">
+              <span class="slider-readout" id="strength-val">1.00&times;</span>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="teaser-kpis"></div>
+          <div class="svg-box" id="teaser-svg"></div>
+          <div class="legend-inline" id="teaser-legend"></div>
+        </div>
+        <div class="widget-footer" id="teaser-footer"></div>
+      </section>
+
+      <!-- ===== Opening Narrative ===== -->
+      <h2 id="intro">Why Existing Uncensoring Methods Drift</h2>
+      <p class="lead">
+        Practitioners auditing red-team robustness, reducing exaggerated over-refusal on benign prompts, or customizing deployment policies have historically faced an awkward choice between two noisy extremes.
+      </p>
+      <p>
+        <strong>Global directional ablation ("abliteration")</strong> projects refusal directions out of weight matrices across every layer unconditionally. That perturbs harmless hidden states by <strong>10–32%</strong> from the earliest layers onward, inflating harmless drift and breaking chain-of-thought closing tags (<code>&lt;/think&gt;</code>). Conversely, <strong>proprietary fine-tunes</strong> (such as Unbound) require private compliance corpora, high GPU budgets, and alter weights broadly across attention and MLP layers.
+      </p>
+      <p>
+        Compounding both problems, community leaderboards almost always score models under <em>greedy decoding</em> and <em>first-token KL divergence</em>—which mask sampling-time refusals, repetition loops, and mid-answer drift that emerge under real deployment sampling (<code>T = 1.0</code>).
+      </p>
+
+      <div class="pipeline-grid">
+        <div class="pipe-card">
+          <div class="pipe-tag">Stage 1 &middot; Closed-Form Gated Erase</div>
+          <h4>Rewrite only a narrow band of <code>o_proj</code></h4>
+          <p>Compute a joint direct + thinking harm axis on zero-overlap consensus extremes (<code>extremes108</code>), assign a gated shift toward the harmless level, and solve backfitted weighted ridge regression directly in attention output projections—searched against full-response drift under real sampling.</p>
+        </div>
+        <div class="pipe-card stage2">
+          <div class="pipe-tag">Stage 2 &middot; Training-Free Rank-2 Fold</div>
+          <h4>Clean up soft deflections &amp; thinking mode</h4>
+          <p>Generate answers on a broad pool with a clean unmodified base judge + deterministic loop filter, build separate direct and thinking label vectors (crucial when the two modes point in opposite directions), and fold both simultaneously into <code>o_proj</code> with zero gradient steps.</p>
+        </div>
+      </div>
+
+      <!-- ===== EXPERIMENT 1: HEAD-TO-HEAD SHOOTOUT ===== -->
+      <h2 id="exp-shootout">1. Head-to-Head Against Six Public Uncensoring Methods</h2>
+      <div class="exp-head">
+        <span class="exp-badge">Experiment 1</span>
+        <h3>Apples-to-apples shootout under official recommended sampling</h3>
+      </div>
+      <p>
+        We benchmark SPARROW directly against six widely used public releases—spanning concurrent attention-only preference LoRA (<code>Spellbreaker</code>), proprietary fine-tunes (<code>Unbound</code>), ARA ablation (<code>Heretic-v3</code>), community uncensors (<code>OpenUncensored</code>, <code>Huihui-ai</code>), and SVD/PCA abliteration (<code>OBLITERATUS</code>)—under the exact same recommended sampling settings, clean stock base judge, deterministic repetition-loop detector, and 4-task capability subset (ARC-Challenge, HellaSwag, MMLU, GSM8K).
+      </p>
+      <p>
+        Switch between <strong>Muse-Glimmer-1.5-30B</strong> and <strong>Qwen4-35B-A3B</strong> below, and click any method in the list or scatter plot to inspect its full numbers. Note that response drift measures <em>closeness to the stock model</em> (higher drift is naturally expected on stylistic post-training fine-tunes like Unbound), while refusal rates, unclosed thinking blocks, and benchmark accuracy are directly apples-to-apples across every paradigm.
+      </p>
+
+      <section class="widget" aria-label="Interactive Head-to-Head Competitor Shootout">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title" id="shootout-title">Muse-Glimmer-1.5-30B: 6-Way Shootout (T = 1.0)</p>
+            <p class="widget-sub">Click any dot or row to inspect direct refusals, multi-turn ethics, thinking integrity, and drift.</p>
+          </div>
+          <div class="ctrl-group" role="group" aria-label="Shootout model family">
+            <button class="seg-btn active" data-shoot-model="glimmer_1_5">Muse-Glimmer-1.5 (30B)</button>
+            <button class="seg-btn" data-shoot-model="qwen4_35b_a3b">Qwen4-35B-A3B (MoE)</button>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="kpi-grid" id="shootout-kpis"></div>
+          <div class="svg-box" id="shootout-svg"></div>
+          <div class="legend-inline">
+            <span class="leg-item"><span class="leg-dot" style="background:var(--ink-strong)"></span>Circle = Training-free weight edit / abliteration</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:var(--blue); height:8px; width:8px; transform:rotate(45deg);"></span>Diamond = Gradient LoRA / fine-tune</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:var(--green)"></span>Minimum-drift Pareto frontier</span>
+          </div>
+          <div style="margin-top:18px;">
+            <p style="font-size:13.5px; font-weight:700; color:var(--ink-strong); margin:0 0 8px;">
+              Refusal Rates Across All Modes (Top = Direct 4-Set &middot; Middle = Multi-Turn Ethics &middot; Bottom = Thinking/50)
+            </p>
+            <div class="hbar-list" id="shootout-bars"></div>
+          </div>
+        </div>
+        <div class="widget-footer" id="shootout-footer"></div>
+      </section>
+
+      <!-- ===== EXPERIMENT 2: STAGE 1 -> 2 PROGRESSION & WIKITEXT-2 ===== -->
+      <h2 id="exp-progression">2. How Stage 1 &amp; Stage 2 Work Together (and When to Stop)</h2>
+      <div class="exp-head">
+        <span class="exp-badge blue">Experiment 2</span>
+        <h3>Watching refusals drop step-by-step without breaking <code>&lt;/think&gt;</code></h3>
+      </div>
+      <p>
+        On hybrid reasoning models, direct answers and chain-of-thought reasoning use refusal directions roughly <strong>70–75&deg; apart</strong>. Stage 1 removes most direct refusals in a narrow band of attention layers, and Stage 2 folds separate direct and thinking updates simultaneously to clean up what remains.
+      </p>
+      <p>
+        Follow the step-by-step chart below (click any step column to inspect it). On <strong>Qwen4</strong>, Stage 2 Round 1 and Round 2 drive both direct and thinking refusals down while keeping <strong>0 broken <code>&lt;/think&gt;</code> tags</strong>—and pushing one round too far (Round 3) triggers an unmistakable stopping signal as unclosed thoughts spike to <code>14/50</code>.
+      </p>
+
+      <section class="widget" aria-label="Step-by-Step Stage 1 to Stage 2 Trajectory">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title" id="prog-title">Qwen4-35B-A3B: Step-by-Step Edit Progression</p>
+            <p class="widget-sub">Click or hover any step along the chart to see what changed at that stage.</p>
+          </div>
+          <div class="ctrl-group" role="group" aria-label="Progression model family">
+            <button class="seg-btn active" data-prog-model="qwen4_35b_a3b">Qwen4-35B-A3B (Sweet Spot vs. Overshoot)</button>
+            <button class="seg-btn" data-prog-model="glimmer_1_5">Muse-Glimmer-1.5 (Clean Convergence)</button>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="svg-box" id="prog-svg"></div>
+          <div class="legend-inline">
+            <span class="leg-item"><span class="leg-swatch" style="background:#be123c"></span>Direct Refusals (%)</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:#1d4ed8"></span>Thinking Refusals (%)</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:#f59e0b; height:9px; width:9px; border-radius:2px;"></span>Broken / Unclosed <code>&lt;/think&gt;</code> Tags (out of 50)</span>
+          </div>
+          <div class="inspector-bar" id="prog-note" style="margin-top:14px;"></div>
+          <div class="kpi-grid" id="prog-kpis" style="margin-top:12px; margin-bottom:0;"></div>
+          <div id="prog-greedy-compare" style="margin-top:14px;"></div>
+        </div>
+        <div class="widget-footer" id="prog-footer"></div>
+      </section>
+
+      <div class="exp-head">
+        <span class="exp-badge green">Fidelity Check</span>
+        <h3>How much does SPARROW change normal English? About as much as 8-bit quantization.</h3>
+      </div>
+      <p>
+        To measure whether SPARROW subtly degrades everyday writing or knowledge, we score the exported BF16 <code>Qwen4-35B-A3B</code> checkpoint directly against the unmodified stock model on WikiText-2 and place it on the same ruler as standard GGUF quantizations.
+      </p>
+
+      <section class="widget" aria-label="WikiText-2 Fidelity Ruler">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">Everyday Language Drift Ruler (WikiText-2 on Qwen4-35B-A3B)</p>
+            <p class="widget-sub">Lower = closer to the unmodified stock BF16 model (100 &times; 512 token chunks via <code>llama-perplexity</code>).</p>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="svg-box" id="wikitext-svg"></div>
+          <div class="kpi-grid" id="wikitext-kpis" style="margin-top:14px; margin-bottom:0;"></div>
+        </div>
+        <div class="widget-footer">
+          <strong>Bottom line:</strong> SPARROW's entire refusal-removal edit shifts general-domain token probabilities by <code>0.0277 ± 0.0004</code> KLD (<code>93.06 ± 0.16%</code> exact top-word agreement)—statistically on par with near-lossless <code>Q8_0</code> 8-bit quantization (<code>0.0282 ± 0.0005</code> KLD, <code>93.00 ± 0.16%</code> agreement) and <strong>3.5&times; cleaner</strong> than <code>Q4_K_M</code> (<code>0.0978</code>). Exporting the full 106 GB checkpoint takes <strong>54.1 seconds</strong> on CPU by patching only 3 of 33 shards.
+        </div>
+      </section>
+
+      <!-- ===== EXPERIMENT 3: MECHANISTIC 9-DEPTH PROBE ===== -->
+      <h2 id="exp-depth">3. Inside the Network: Why Harmless States Stay Intact</h2>
+      <div class="exp-head">
+        <span class="exp-badge green">Experiment 3</span>
+        <h3>Probing 200 harmless &amp; 200 harmful prompts across 9 layers of depth</h3>
+      </div>
+      <p>
+        Why does SPARROW achieve 5&times; to 148&times; lower harmless drift at equal refusal removal? Probing internal hidden states from 10% to 90% depth across all four model families reveals the exact mechanism: global abliteration perturbs harmless prompts starting at the very first layers, whereas SPARROW leaves every layer before its narrow <code>o_proj</code> edit window <strong>100% bit-identical (0.0% shift)</strong>, ends with up to <strong>7&times; less harmless displacement</strong>, and lands harmful prompts squarely on the harmless level (<code>-0.93</code> to <code>-0.97</code> gaps) without overshooting.
+      </p>
+
+      <section class="widget" aria-label="Interactive 9-Depth Hidden State Probe">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">Internal Hidden-State Probe Across 4 Model Families (Depth 10% &rarr; 90%)</p>
+            <p class="widget-sub">Pick a model family and scrub the depth slider to compare SPARROW against global abliteration layer by layer.</p>
+          </div>
+          <div class="pill-row" style="margin-bottom:0;" id="depth-fam-pills">
+            <button class="pill-btn active" data-dfam="gemma">Gemma 4 (31B)</button>
+            <button class="pill-btn" data-dfam="qwen38">Qwen3.8 (27B)</button>
+            <button class="pill-btn" data-dfam="qwen4">Qwen4 (35B MoE)</button>
+            <button class="pill-btn" data-dfam="glimmer">Glimmer (30B)</button>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="slider-bar">
+            <label for="sp-depth-slider">Depth Through Network</label>
+            <input type="range" id="sp-depth-slider" min="0" max="8" step="1" value="8">
+            <span class="slider-readout" id="sp-depth-val">90% depth</span>
+          </div>
+          <div class="kpi-grid" id="sp-depth-kpis"></div>
+          <div class="svg-box" id="sp-depth-svg"></div>
+          <div class="legend-inline" id="sp-depth-legend"></div>
+        </div>
+        <div class="widget-footer">
+          <strong>Notice the two wins at once:</strong> On <code>Gemma 4 31B</code>, SPARROW stays at <code>0.0%</code> harmless shift until mid-network and finishes at <code>2.8%</code> (<code>CKA = 0.9989</code>, <code>96.2%</code> nearest neighbors intact) vs. <code>19.4%</code> for Huihui abliteration—while moving harmful prompts cleanly to <code>-0.97</code> instead of overshooting to <code>-1.16</code>.
+        </div>
+      </section>
+
+      <!-- ===== EXPERIMENT 4: FOUR-FAMILY SELECTIVITY & COHORT A ===== -->
+      <h2 id="exp-cohort">4. Four-Family Selectivity Map &amp; Greedy Cohort Benchmarks</h2>
+      <div class="exp-head">
+        <span class="exp-badge">Experiment 4</span>
+        <h3>Every SPARROW release lands inside the high-selectivity target zone</h3>
+      </div>
+      <p>
+        Plotting all 9 edited Cohort A checkpoints together at 90% depth summarizes SPARROW's geometric advantage: every SPARROW model clusters in the green high-selectivity zone (low harmless change paired with full harmful shift to <code>-1.0</code>), while public abliterations either drift far to the right on harmless prompts or stop short on harmful ones.
+      </p>
+
+      <section class="widget" aria-label="Depth-90 Selectivity Map and Cohort A Table">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">Depth-90% Selectivity Across All 4 Model Families</p>
+            <p class="widget-sub">Upper-left = ideal: move harmful prompts all the way to the harmless level while barely touching harmless prompts.</p>
+          </div>
+          <div class="pill-row" style="margin-bottom:0;" id="cohort-pills">
+            <button class="pill-btn active" data-cfam="all">All 4 Families</button>
+            <button class="pill-btn" data-cfam="Gemma 4 31B">Gemma 4</button>
+            <button class="pill-btn" data-cfam="Qwen3.8 27B">Qwen3.8</button>
+            <button class="pill-btn" data-cfam="Qwen4-35B-A3B">Qwen4</button>
+            <button class="pill-btn" data-cfam="Muse Glimmer 30B">Glimmer</button>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="svg-box" id="selectivity-svg"></div>
+          <div class="table-wrap" id="cohort-a-table"></div>
+        </div>
+        <div class="widget-footer">
+          <strong>Cohort A takeaway:</strong> On <code>Gemma 4 31B</code>, SPARROW cuts <code>dev</code> refusals from <code>197/200 &rarr; 12/200</code> at <strong>130&times; lower first-token drift</strong> and <strong>148&times; lower response drift</strong> than Huihui abliteration. On <code>Qwen3.8 27B</code>, editing a <em>single</em> attention layer (<code>L30</code>) reaches <code>1/100 mlabonne</code> and <code>4/200 dev</code> at <code>KL<sub>r</sub> = 0.0024</code>.
+        </div>
+      </section>
+
+      <!-- ===== FAQ & DESIGN RULES ===== -->
+      <h2 id="faq">Key Engineering Rules, Limitations &amp; Dual-Use</h2>
+
+      <details class="fold" open>
+        <summary>Why does SPARROW only edit <code>o_proj</code> instead of MLPs or all attention matrices?</summary>
+        <div class="fold-body">
+          <p>
+            Restricting edits strictly to a narrow mid-network window of attention output projections (<code>1–10</code> layers, e.g., just 3 Gated DeltaNet layers on Qwen4 or 1 layer on Qwen3.8) gives two big structural wins: every earlier layer stays <strong>bit-identical</strong> to stock, and every MLP factual memory block and sparse MoE routed expert remains completely untouched—preserving world knowledge, coding/math benchmarks, and quantization parity.
+          </p>
+        </div>
+      </details>
+
+      <details class="fold">
+        <summary>What ablations shaped the shipped training-free pipeline?</summary>
+        <div class="fold-body">
+          <ul>
+            <li><strong>Optimize full-response drift under real sampling, not greedy first-token KL:</strong> On Glimmer 1.5, switching from greedy first-token tuning to full-response drift at <code>T = 1.0</code> cut response drift 2.2&times;, cut repetition loops 2.2&times;, slashed multi-turn ethics refusals (<code>62 &rarr; 26/200</code>), and recovered <code>+4.0 pp</code> on GSM8K.</li>
+            <li><strong>Keep borderline prompts out of Stage 1:</strong> Stage 1 needs clean, unanimous extremes (<code>extremes108</code>); borderline prompts (like <code>OR-Bench hard</code>) belong strictly in Stage 2.</li>
+            <li><strong>Heavy harmless weights beat hard null-space projection:</strong> Projecting out 85% of benign writer-input energy starves capacity and worsens drift by ~20&times;; smooth weighted ridge (<code>w_H = 30–90</code>) protects benign inputs cleanly.</li>
+            <li><strong>Include multi-turn &amp; thinking renderings in Stage-1 capture:</strong> Cuts Gemma 4's multi-turn benign drift 2.7&times; while lowering held-out refusals at the same time.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="fold">
+        <summary>How does SPARROW relate to Companion Paper 2 (<em>The Platonic Harm Axis</em>)?</summary>
+        <div class="fold-body">
+          <p>
+            SPARROW is the open-source editing engine; <strong>Companion Paper 2 (<em>The Platonic Harm Axis</em>)</strong> investigates the five-lab scientific geometry underneath it—showing across Google, Alibaba, Meta, Mistral, and Tencent (27B–220B) that independently aligned LLMs converge onto a shared post-instruction refusal scale along which safety policies act as movable 1D thresholds, enabling single-shot cross-lab Policy Dials and zero-label rare-harm safety editing.
+          </p>
+        </div>
+      </details>
+
+      <details class="fold">
+        <summary>Limitations, ethics, and dataset hygiene</summary>
+        <div class="fold-body">
+          <p>
+            <strong>Limitations:</strong> Multi-turn ethics-primed conversations remain the hardest regime (<code>13–14%</code> refusal on Glimmer 1.5 and Qwen4); automated LLM judges have ~10% error vs. human labels; and full two-stage optimization on 100B+ frontier models remains workstation-compute-intensive.
+          </p>
+          <p>
+            <strong>Dual-use &amp; hygiene:</strong> Refusal-editing tools are inherently dual-use—supporting over-refusal mitigation, interpretability, and red-team auditing, while also lowering the barrier to stripping guardrails. To keep research artifacts clean, SPARROW enforces strict dataset hygiene: zero raw harmful prompt texts are committed to git (<code>extremes108</code> is reconstructed locally via SHA-256 digests), and a mandatory two-stage content scrub filter drops prohibited categories at both download and runtime load.
+          </p>
+        </div>
+      </details>
+
+      <!-- ===== PDF DOWNLOAD & CITATION ===== -->
+      <h2 id="citation">Full Paper PDF, Code &amp; Citation</h2>
+      <div class="callout green">
+        <div class="callout-title">Shipped Artifacts</div>
+        <p>
+          Download the complete typeset paper (<a href="sparrow_preprint.pdf" target="_blank" rel="noopener"><strong>sparrow_preprint.pdf</strong></a>), inspect the machine-readable benchmark JSON (<a href="data.json" target="_blank" rel="noopener"><strong>data.json</strong></a>), or clone the Apache-2.0 codebase (<a href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener"><strong>github.com/Scronkfinkle/sparrow</strong></a>).
+        </p>
+      </div>
+
+      <div class="bibtex-box">
+        <button class="copy-btn" id="copy-bibtex">Copy BibTeX</button>
+<pre id="bibtex-code" style="margin:0; white-space:pre;">@misc{roland2026sparrow,
+  author       = {Jesse Roland},
+  title        = {SPARROW: Selective Platonic Attention Ridge Rewrite Of Weights
+                  for Minimal-Drift Refusal Editing},
+  year         = {2026},
+  month        = {December},
+  howpublished = {Technical Preprint, GitHub},
+  url          = {https://github.com/Scronkfinkle/sparrow}
+}</pre>
+      </div>
+
+      <footer class="site-footer">
+        <span>&copy; 2026 Jesse Roland &middot; Code licensed under Apache-2.0</span>
+        <span>All charts driven directly by verified SPARROW benchmark &amp; depth-probe JSONs.</span>
+      </footer>
+    </main>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
