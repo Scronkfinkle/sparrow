@@ -29,7 +29,17 @@ INDEX = "model.safetensors.index.json"
 SINGLE = "model.safetensors"
 SKIP_NAMES = {INDEX, ".gitattributes", "README.md", ".cache", ".eval_results", ".git", ".huggingface"}
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".gguf")
-_NON_TEXT_PREFIXES = ("mtp.", "model.visual.", "visual.", "vision_tower.", "vision_model.", "multi_modal_projector.")
+_NON_TEXT_PREFIXES = (
+    "mtp.",
+    "model.dfly_layers.",
+    "dfly_layers.",
+    "vit.",
+    "model.visual.",
+    "visual.",
+    "vision_tower.",
+    "vision_model.",
+    "multi_modal_projector.",
+)
 
 
 def resolve_local(path: str) -> Path | None:

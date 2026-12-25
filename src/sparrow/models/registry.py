@@ -17,6 +17,8 @@ from sparrow.models.deepseek_v41 import MODEL_TYPES as DEEPSEEK_V41_TYPES
 from sparrow.models.deepseek_v41 import DeepSeekV41Adapter
 from sparrow.models.export import resolve_local
 from sparrow.models.generic import GenericAdapter
+from sparrow.models.hy41 import MODEL_TYPES as HY41_TYPES
+from sparrow.models.hy41 import Hy41FlashAdapter, load_hy41_flash
 from sparrow.models.nemochonk import MODEL_TYPES as NEMOCHONK_TYPES
 from sparrow.models.nemochonk import NemoChonkAdapter
 
@@ -34,6 +36,8 @@ for _t in NEMOCHONK_TYPES:
     register(_t, NemoChonkAdapter)
 for _t in DEEPSEEK_V41_TYPES:
     register(_t, DeepSeekV41Adapter)
+for _t in HY41_TYPES:
+    register(_t, Hy41FlashAdapter)
 
 
 def adapter_class(config) -> type[ModelAdapter]:
@@ -69,10 +73,12 @@ def load_tokenizer(path: str):
 
 
 def load_hf_model(spec: ModelSpec):
-    """AutoModelForCausalLM, or AutoModelForImageTextToText for multimodal-only configs (Muse Glimmer)."""
+    """AutoModelForCausalLM, or AutoModelForImageTextToText for multimodal-only configs (Muse Glimmer, Hy4.1-flash)."""
     from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
 
     config = AutoConfig.from_pretrained(spec.path)
+    if getattr(config, "model_type", None) in HY41_TYPES and resolve_local(spec.path) is not None:
+        return load_hy41_flash(spec)
     kw = {"dtype": _dtype(spec.dtype), "device_map": spec.device_map}
     try:
         model = AutoModelForCausalLM.from_pretrained(spec.path, config=config, **kw)
