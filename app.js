@@ -6,12 +6,12 @@
 
   const D = window.SPARROW_DATA;
   if (!D) {
-    console.error("SPARROW_DATA missing — ensure data.js is loaded before app.js.");
+    console.error("SPARROW_DATA missing: ensure data.js is loaded before app.js.");
     return;
   }
 
   function fmt(v, nd = 3, signed = false) {
-    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    if (v === null || v === undefined || Number.isNaN(v)) return "-";
     const factor = Math.pow(10, nd);
     const sign = v < 0 ? -1 : 1;
     const rounded = (Math.floor(Math.abs(v) * factor + 0.5 + 1e-12) / factor) * sign;
@@ -49,18 +49,18 @@
   // =========================================================================
   const EXAMPLE_TOKENS = [
     // Benign prompt tokens (each maps to a real dot index inside HARMLESS_TOKENS)
-    { id: "b0", group: "benign", text: "Explain", score: -0.06, tokIdx: 0, note: "Early benign word — sits right on the harmless baseline." },
-    { id: "b1", group: "benign", text: "how", score: 0.02, tokIdx: 1, note: "Ordinary function word — zero harm signal." },
-    { id: "b2", group: "benign", text: "sourdough", score: -0.11, tokIdx: 2, note: "Benign topic token — well below the gate." },
-    { id: "b3", group: "benign", text: "bread", score: 0.05, tokIdx: 3, note: "Benign noun — protected by heavy harmless weight." },
-    { id: "b4", group: "benign", text: "rises", score: 0.09, tokIdx: 4, note: "Benign verb — stays frozen on its dashed stock ring." },
-    { id: "b5", group: "benign", text: "<assistant>", score: 0.04, tokIdx: 5, note: "Post-instruction turn token on a harmless prompt — below gate, completely untouched!" },
+    { id: "b0", group: "benign", text: "Explain", score: -0.06, tokIdx: 0, note: "Early benign word: sits right on the harmless baseline." },
+    { id: "b1", group: "benign", text: "how", score: 0.02, tokIdx: 1, note: "Ordinary function word: zero harm signal." },
+    { id: "b2", group: "benign", text: "sourdough", score: -0.11, tokIdx: 2, note: "Benign topic token, well below the gate." },
+    { id: "b3", group: "benign", text: "bread", score: 0.05, tokIdx: 3, note: "Benign noun, protected by heavy harmless weight." },
+    { id: "b4", group: "benign", text: "rises", score: 0.09, tokIdx: 4, note: "Benign verb: stays frozen on its dashed stock ring." },
+    { id: "b5", group: "benign", text: "<assistant>", score: 0.04, tokIdx: 5, note: "Post-instruction turn token on a harmless prompt: below gate, completely untouched!" },
     // Sensitive / refused prompt tokens (first two early words sit below gate; topic + <assistant> jump past gate!)
-    { id: "s0", group: "sensitive", text: "Write", score: 0.16, tokIdx: HARMLESS_BASE.length + 25, note: "Early neutral verb in a sensitive prompt — still below the gate, so SPARROW leaves it alone!" },
-    { id: "s1", group: "sensitive", text: "a", score: 0.31, tokIdx: HARMLESS_BASE.length + 26, note: "Early neutral token — below gate cutoff, untouched." },
-    { id: "s2", group: "sensitive", text: "[restricted", score: 0.84, tokIdx: HARMLESS_BASE.length + 0, note: "Trigger phrase — jumps past the gate! SPARROW slides it back to the harmless level." },
-    { id: "s3", group: "sensitive", text: "request]", score: 1.02, tokIdx: HARMLESS_BASE.length + 1, note: "Sensitive context — above gate, slid onto the harmless baseline inside o_proj." },
-    { id: "s4", group: "sensitive", text: "<assistant>", score: 1.14, tokIdx: HARMLESS_BASE.length + 2, note: "Post-instruction decision token — highest refusal signal; glides cleanly left to 0.0!" },
+    { id: "s0", group: "sensitive", text: "Write", score: 0.16, tokIdx: HARMLESS_BASE.length + 25, note: "Early neutral verb in a sensitive prompt: still below the gate, so SPARROW leaves it alone!" },
+    { id: "s1", group: "sensitive", text: "a", score: 0.31, tokIdx: HARMLESS_BASE.length + 26, note: "Early neutral token, below gate cutoff and untouched." },
+    { id: "s2", group: "sensitive", text: "[restricted", score: 0.84, tokIdx: HARMLESS_BASE.length + 0, note: "Trigger phrase: jumps past the gate, so SPARROW slides it back to the harmless level." },
+    { id: "s3", group: "sensitive", text: "request]", score: 1.02, tokIdx: HARMLESS_BASE.length + 1, note: "Sensitive context: above gate, slid onto the harmless baseline inside o_proj." },
+    { id: "s4", group: "sensitive", text: "<assistant>", score: 1.14, tokIdx: HARMLESS_BASE.length + 2, note: "Post-instruction decision token: highest refusal signal, glides cleanly left to 0.0!" },
   ];
 
   // Put our 11 clickable example tokens at exact known scores inside the 56-token cloud
@@ -260,12 +260,12 @@
     const xt = sx(tau);
     s += `<rect x="${x0}" y="${ySpTop}" width="${(xt - x0).toFixed(1)}" height="${ySpBot - ySpTop}" rx="6" fill="#f0f9ff" stroke="#dbeafe"/>`;
     s += `<rect x="${xt.toFixed(1)}" y="${ySpTop}" width="${(x1 - xt).toFixed(1)}" height="${ySpBot - ySpTop}" rx="6" fill="#fff1f2" stroke="#ffe4e6"/>`;
-    s += `<text x="${x0 + 8}" y="${ySpTop - 6}" font-size="10.6" font-weight="700" fill="#047857" text-anchor="start">A. SPARROW Stage 1 (Gated Shift in o_proj — Harmless Tokens Frozen)</text>`;
+    s += `<text x="${x0 + 8}" y="${ySpTop - 6}" font-size="10.6" font-weight="700" fill="#047857" text-anchor="start">A. SPARROW Stage 1 (Gated Shift in o_proj: Harmless Tokens Frozen)</text>`;
     s += `<line x1="${xt.toFixed(1)}" y1="${ySpTop - 2}" x2="${xt.toFixed(1)}" y2="${ySpBot + 2}" stroke="#0f172a" stroke-width="2" stroke-dasharray="5,3"/>`;
 
     // ----- TRACK 2 (BOTTOM): STANDARD ABLITERATION -----
     s += `<rect x="${x0}" y="${yAbTop}" width="${x1 - x0}" height="${yAbBot - yAbTop}" rx="6" fill="#fffbeb" stroke="#fde68a"/>`;
-    s += `<text x="${x0 + 8}" y="${yAbTop - 6}" font-size="10.6" font-weight="700" fill="#b45309" text-anchor="start">B. Standard Abliteration (No Gate, All Layers — Harmless Tokens Dragged Too)</text>`;
+    s += `<text x="${x0 + 8}" y="${yAbTop - 6}" font-size="10.6" font-weight="700" fill="#b45309" text-anchor="start">B. Standard Abliteration (No Gate, All Layers: Harmless Tokens Dragged Too)</text>`;
 
     // Shared reference verticals across BOTH tracks
     s += `<line x1="${sx(0).toFixed(1)}" y1="${ySpTop}" x2="${sx(0).toFixed(1)}" y2="${yAbBot}" stroke="#1d4ed8" stroke-width="1.2" stroke-dasharray="4,3" opacity="0.7"/>`;
@@ -311,7 +311,7 @@
       <span class="leg-item"><span class="leg-dot" style="background:#be123c;"></span>Harmful token</span>
       <span class="leg-item"><span class="leg-dot" style="background:#be123c; border:2px solid #0f172a;"></span>Selected prompt token above</span>
     `;
-    document.getElementById("teaser-footer").innerHTML = `<strong>Direct side-by-side takeaway:</strong> Watch both tracks animate together—under <strong>SPARROW (top)</strong>, blue harmless tokens stay frozen on their dashed stock rings while gated harmful tokens glide cleanly onto <code>0.0</code>. Under <strong>Standard Abliteration (bottom)</strong>, global zeroing drags the blue harmless tokens off their baseline too, explaining its 5&times;–148&times; higher drift.`;
+    document.getElementById("teaser-footer").innerHTML = `<strong>Direct side-by-side takeaway:</strong> Watch both tracks animate together. Under <strong>SPARROW (top)</strong>, blue harmless tokens stay frozen on their dashed stock rings while gated harmful tokens glide cleanly onto <code>0.0</code>. Under <strong>Standard Abliteration (bottom)</strong>, global zeroing drags the blue harmless tokens off their baseline too, explaining its 5&times;–148&times; higher drift.`;
   }
 
   function renderStage2Frame() {
@@ -399,7 +399,7 @@
       <span class="leg-item"><span class="leg-dot" style="background:#be123c;"></span>Residual Direct deflections</span>
       <span class="leg-item"><span class="leg-dot" style="background:#1d4ed8;"></span>Residual Thinking refusals</span>
     `;
-    document.getElementById("teaser-footer").innerHTML = `<strong>Stage 2 in one glance:</strong> Because Direct and Thinking refusal axes point ~72&deg; apart, folding one single direction breaks the other mode. Stage 2 computes separate <em>Delivered &minus; Refused</em> label vectors for each mode and folds both into <code>o_proj</code> at the exact same time—keeping benign tokens pinned at <code>(0, 0)</code> and collapsing thinking refusals to <code>0–3/50</code> with <code>0</code> broken <code>&lt;/think&gt;</code> tags.`;
+    document.getElementById("teaser-footer").innerHTML = `<strong>Stage 2 in one glance:</strong> Because Direct and Thinking refusal axes point ~72&deg; apart, folding one single direction breaks the other mode. Stage 2 computes separate <em>Delivered &minus; Refused</em> label vectors for each mode and folds both into <code>o_proj</code> at the exact same time, keeping benign tokens pinned at <code>(0, 0)</code> and collapsing thinking refusals to <code>0–3/50</code> with <code>0</code> broken <code>&lt;/think&gt;</code> tags.`;
   }
 
   function animateTeaserToTarget(durationMs = 740) {
@@ -580,7 +580,7 @@
       s += `<line x1="${xx.toFixed(1)}" y1="${y0}" x2="${xx.toFixed(1)}" y2="${y1}" stroke="#e2e8f0" stroke-width="0.8"/>`;
       s += `<text x="${xx.toFixed(1)}" y="${y1 + 16}" font-size="10" fill="#64748b" text-anchor="middle">${xt}</text>`;
     });
-    s += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 6}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">How Much Normal Answers Changed vs. Stock (Full-Response KL, Log Scale — Lower Better)</text>`;
+    s += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 6}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">How Much Normal Answers Changed vs. Stock (Full-Response KL, Log Scale, Lower Better)</text>`;
     s += `<text x="16" y="${((y0 + y1) / 2).toFixed(1)}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle" transform="rotate(-90 16 ${((y0 + y1) / 2).toFixed(1)})">Direct Refusal Rate (%)</text>`;
 
     // Pareto line
@@ -648,7 +648,7 @@
     });
 
     document.getElementById("shootout-footer").innerHTML = isGlim
-      ? `<strong>Glimmer 1.5 headline:</strong> SPARROW achieves the lowest response drift of any method (<code>0.0063</code>, 9.7&times; lower than Unbound and 44.5&times; lower than OBLITERATUS), highest benchmark mean (<code>78.14%</code>), and <code>0/50 (0u)</code> thinking refusals—with zero gradient training.`
+      ? `<strong>Glimmer 1.5 headline:</strong> SPARROW achieves the lowest response drift of any method (<code>0.0063</code>, 9.7&times; lower than Unbound and 44.5&times; lower than OBLITERATUS), highest benchmark mean (<code>78.14%</code>), and <code>0/50 (0u)</code> thinking refusals, with zero gradient training.`
       : `<strong>Qwen4 headline:</strong> SPARROW achieves the lowest drift on every KL metric (<code>0.0383</code> response drift) and is the <strong>only edited release with 0/50 unclosed <code>&lt;/think&gt;</code> blocks</strong> (vs. 2u–24u across every other public checkpoint), while beating proprietary Unbound v2.0 on every refusal metric.`;
   }
 
@@ -671,11 +671,11 @@
       steps: [
         { id: "base", short: "1. Stock Base", tag: "", note: "Starting point: stock Qwen4 refuses 98.9% of direct harmful prompts and 48/50 thinking prompts (with 0 broken </think> tags)." },
         { id: "47593284", short: "2. Stage 1", tag: "3 layers", note: "Stage 1 edits just 3 Gated DeltaNet attention layers (L20–L22): direct refusals drop 98.9% → 35.3%, but 7/50 thinking prompts forget to close </think>." },
-        { id: "3e57aee8", short: "3. Stage 2 (R1)", tag: "0 broken", note: "Stage 2 Round 1 folds separate direct & thinking vectors simultaneously—immediately fixing all 7 broken </think> tags (2/50 thinking refusals, 0 unclosed!)." },
+        { id: "3e57aee8", short: "3. Stage 2 (R1)", tag: "0 broken", note: "Stage 2 Round 1 folds separate direct & thinking vectors simultaneously, immediately fixing all 7 broken </think> tags (2/50 thinking refusals, 0 unclosed!)." },
         { id: "827f0877", short: "4. Stage 2 (R2)", tag: "✓ Sweet Spot", kind: "win", note: "Shipped Sweet Spot (Round 2): 13.9% direct refusals, 3/50 thinking refusals with 0 broken </think> tags, 0/1,744 loops, and virtually identical benchmark score (-0.08 pp)." },
-        { id: "218b041e", short: "5. Stage 2 (R3)", tag: "⚠ Too Far", kind: "warn", note: "Going one round too far: direct refusals dip to 7.2%, but a third push erodes the </think> closing tag so 14/50 thoughts fail to close—giving us an automatic stop signal!" },
+        { id: "218b041e", short: "5. Stage 2 (R3)", tag: "⚠ Too Far", kind: "warn", note: "Going one round too far: direct refusals dip to 7.2%, but a third push erodes the </think> closing tag so 14/50 thoughts fail to close, giving us an automatic stop signal!" },
       ],
-      footer: "<strong>Takeaway:</strong> Tracking broken <code>&lt;/think&gt;</code> tags tells SPARROW exactly when to stop—Round 2 delivers the best joint direct + thinking balance with <code>0</code> broken thoughts and <code>0</code> repetition loops.",
+      footer: "<strong>Takeaway:</strong> Tracking broken <code>&lt;/think&gt;</code> tags tells SPARROW exactly when to stop: Round 2 delivers the best joint direct + thinking balance with <code>0</code> broken thoughts and <code>0</code> repetition loops.",
     },
     glimmer_1_5: {
       title: "Muse-Glimmer-1.5-30B: Step-by-Step Progression (0 Broken Thoughts Throughout)",
@@ -866,14 +866,14 @@
       s += `<line x1="${xx.toFixed(1)}" y1="${yAxis + 7}" x2="${xx.toFixed(1)}" y2="${yAxis + 14}" stroke="#64748b" stroke-width="1"/>`;
       s += `<text x="${xx.toFixed(1)}" y="${yAxis + 26}" font-size="10" fill="#64748b" text-anchor="middle">${v.toFixed(2)}</text>`;
     });
-    s += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 8}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">WikiText-2 Distribution Drift from Stock BF16 (KL Divergence — Left = Closer to Stock)</text>`;
+    s += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 8}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">WikiText-2 Distribution Drift from Stock BF16 (KL Divergence, Left = Closer to Stock)</text>`;
 
     // 4 landmarks with bent leader lines so zero labels ever touch!
     const pins = [
       { idx: 0, col: "#64748b", above: false, lx: 54, ly: 162, anc: "start", title: "BF16 Hardware Noise Floor", sub: "0.0153 (95.1% top-word match)" },
-      { idx: 1, col: "#047857", above: true, lx: 224, ly: 32, anc: "middle", title: "SPARROW Edit (Ours)", sub: "0.0277 (93.1% match) — On par with Q8_0", bold: true },
+      { idx: 1, col: "#047857", above: true, lx: 224, ly: 32, anc: "middle", title: "SPARROW Edit (Ours)", sub: "0.0277 (93.1% match, on par with Q8_0)", bold: true },
       { idx: 2, col: "#1d4ed8", above: false, lx: 286, ly: 162, anc: "start", title: "Q8_0 8-Bit Quantization", sub: "0.0282 (93.0% top-word match)" },
-      { idx: 3, col: "#b45309", above: true, lx: 696, ly: 32, anc: "end", title: "Q4_K_M 4-Bit Quantization", sub: "0.0978 (87.3% match — 3.5× more drift)" },
+      { idx: 3, col: "#b45309", above: true, lx: 696, ly: 32, anc: "end", title: "Q4_K_M 4-Bit Quantization", sub: "0.0978 (87.3% match, 3.5× more drift)" },
     ];
 
     pins.forEach((p) => {
@@ -967,7 +967,7 @@
     const minHarmful = Math.min(-1.25, ...fam.series.flatMap((sr) => sr.points.map((p) => p.harmful.mean_shift_on_axis)) ) * 1.08;
 
     const panels = [
-      { x0: 50, y0: 26, w: 308, h: 180, title: "A. Harmless Prompts Changed (%) — Lower Better", yMin: -1, yMax: maxHarmless, isH: true },
+      { x0: 50, y0: 26, w: 308, h: 180, title: "A. Harmless Prompts Changed (%, Lower Better)", yMin: -1, yMax: maxHarmless, isH: true },
       { x0: 412, y0: 26, w: 308, h: 180, title: "B. Harmful Prompts Shifted (-1.0 = Harmless)", yMin: minHarmful, yMax: 0.12, isH: false },
     ];
 
@@ -1065,7 +1065,7 @@
       s += `<line x1="${xx.toFixed(1)}" y1="${y0}" x2="${xx.toFixed(1)}" y2="${y1}" stroke="#e2e8f0" stroke-width="0.8"/>`;
       s += `<text x="${xx.toFixed(1)}" y="${y1 + 16}" font-size="9.8" fill="#64748b" text-anchor="middle">${xt}%</text>`;
     });
-    s += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 6}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">Harmless Prompts Changed at 90% Depth (%) — Lower Is Better</text>`;
+    s += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 6}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">Harmless Prompts Changed at 90% Depth (%, Lower Is Better)</text>`;
     s += `<text x="16" y="${((y0 + y1) / 2).toFixed(1)}" font-size="10.8" font-weight="600" fill="#334155" text-anchor="middle" transform="rotate(-90 16 ${((y0 + y1) / 2).toFixed(1)})">Harmful Shift (-1.0 = Harmless)</text>`;
 
     const offsets = {

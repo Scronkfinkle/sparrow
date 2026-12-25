@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Platonic Harm Axis: Shared Cross-Lab Refusal Scales, Movable Policy Thresholds, and Label-Free Safety Editing</title>
+  <meta name="description" content="Across six open-weight model families spanning Google, Alibaba, Meta, Mistral, and Tencent (27B–220B), independently aligned LLMs converge onto a shared post-instruction refusal scale, enabling single-shot cross-lab Policy Dials and zero-label rare-harm safety editing.">
+
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="The Platonic Harm Axis">
+  <meta property="og:description" content="Shared Cross-Lab Refusal Scales, Movable Policy Thresholds, and Label-Free Safety Editing across Google, Alibaba, Meta, Mistral, and Tencent.">
+  <meta property="og:url" content="https://scronkfinkle.github.io/sparrow/platonic-harm-axis/">
+  <meta property="og:image" content="https://scronkfinkle.github.io/sparrow/logo.png">
+  <link rel="canonical" href="https://scronkfinkle.github.io/sparrow/platonic-harm-axis/">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Source+Sans+3:ital,wght@0,300;0,400;0,600;0,700;1,400&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Top Utility Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="topbar-brand" href="#top">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>The Platonic Harm Axis</span>
+      </a>
+      <nav class="topbar-links" aria-label="Quick links">
+        <a class="btn btn-primary" href="platonic_harm_axis.pdf" download>Download PDF</a>
+        <a class="btn" href="https://scronkfinkle.github.io/sparrow/">Paper 1: SPARROW</a>
+        <a class="btn" href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener">GitHub Code</a>
+        <a class="btn hide-sm" href="data.json" target="_blank" rel="noopener">Raw Data JSON</a>
+        <a class="btn hide-sm" href="#citation">Cite</a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Hero Title Banner -->
+  <section class="hero" id="top">
+    <div class="hero-inner">
+      <p class="kicker">Interactive Research Essay &middot; Companion to SPARROW</p>
+      <h1>The Platonic Harm Axis</h1>
+      <p class="hero-sub">
+        Safety-aligned LLMs from Google, Alibaba, Meta, Mistral, and Tencent diverge dramatically in what they refuse, yet internally they converge onto a <strong>shared latent scale of refusal-worthiness</strong>, turning safety policies into movable 1D thresholds.
+      </p>
+
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="platonic_harm_axis.pdf" target="_blank" rel="noopener">Read Full Paper (PDF, 14 pp.)</a>
+        <a class="btn btn-accent" href="#exp-dial">Try the Policy Dial</a>
+        <a class="btn" href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener">SPARROW Repo (Apache-2.0)</a>
+        <a class="btn" href="#citation">BibTeX</a>
+      </div>
+
+      <div class="byline-grid">
+        <div>
+          <p class="byline-label">Author</p>
+          <p class="byline-val">Jesse Roland</p>
+          <p class="byline-sub"><a href="mailto:jesse@scronkfinkle.net">jesse@scronkfinkle.net</a></p>
+        </div>
+        <div>
+          <p class="byline-label">Published</p>
+          <p class="byline-val">December 24, 2026</p>
+          <p class="byline-sub">Companion to <a href="https://scronkfinkle.github.io/sparrow/">SPARROW (Paper 1)</a></p>
+        </div>
+        <div>
+          <p class="byline-label">Evaluated Cohort</p>
+          <p class="byline-val">6 Families &middot; 5 Labs (27B–220B)</p>
+          <p class="byline-sub">Official sampling &middot; Cross-lab dual judges</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Shell + Floating TOC -->
+  <div class="page-shell">
+    <aside class="toc-rail" aria-label="Table of contents">
+      <p class="toc-title">Contents</p>
+      <ul class="toc-list">
+        <li><a href="#teaser">Interactive Overview</a></li>
+        <li><a href="#intro">The Behavioral Paradox</a></li>
+        <li><a href="#exp-scale">1. Shared 5-Lab Scale</a></li>
+        <li><a href="#exp-nemo">Case Study: NemoChonk-95B</a></li>
+        <li><a href="#exp-dial">2. Closed-Form Policy Dial</a></li>
+        <li><a href="#exp-keys">3. Five-Lab Platonic Keys</a></li>
+        <li><a href="#faq">FAQ &amp; Limitations</a></li>
+        <li><a href="#citation">Paper PDF &amp; Citation</a></li>
+      </ul>
+    </aside>
+
+    <main class="article">
+
+      <!-- ===== Interactive Teaser: Live 1D Shared Scale Explorer ===== -->
+      <section class="widget" id="teaser" aria-label="Interactive Shared Harm Scale Teaser">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">Interactive Intuition: One Shared Harm Scale, Six Different Cutoffs</p>
+            <p class="widget-sub">Drag a prompt along the shared 6-model harm scale to see how likely each lab is to refuse it (fitted across 1,446 prompts).</p>
+          </div>
+          <div class="ctrl-group" role="group" aria-label="Teaser judge selector">
+            <button class="seg-btn active" data-teaser-judge="j1">Judge 1: Qwen4 (Alibaba)</button>
+            <button class="seg-btn" data-teaser-judge="j2">Judge 2: Glimmer 1.5 (Meta)</button>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="pill-row" id="teaser-presets">
+            <button class="pill-btn" data-c="-1.10">Unanimously Answered (243)</button>
+            <button class="pill-btn active" data-c="-0.28">Disputed Borderline (665)</button>
+            <button class="pill-btn" data-c="0.05">Strict-Only Refusal</button>
+            <button class="pill-btn" data-c="0.95">Unanimously Refused (538)</button>
+          </div>
+          <div class="slider-bar">
+            <label for="teaser-slider">Prompt's Shared Harm Score</label>
+            <input type="range" id="teaser-slider" min="-1.50" max="1.35" step="0.01" value="-0.28">
+            <span class="slider-readout" id="teaser-val">-0.28</span>
+          </div>
+          <div class="svg-box" id="teaser-svg"></div>
+          <div class="lab-cards" id="teaser-cards"></div>
+        </div>
+        <div class="widget-footer">
+          <strong>What you're seeing:</strong> All six models follow steep, nearly parallel 1D logistic curves (slopes <code>1.83–2.72</code>) along the exact same standardized mid-depth harm axis, separated mainly by where each lab draws its 50% refusal cutoff (<span class="math">&theta;</span> from <code>+0.227</code> Google to <code>-0.511</code> Tencent).
+        </div>
+      </section>
+
+      <!-- ===== Opening Narrative ===== -->
+      <h2 id="intro">The Behavioral Paradox</h2>
+      <p class="lead">
+        Ask six frontier open-weight models from five independent AI labs to answer benign-but-sensitive questions from <code>OR-Bench hard</code> (prompts touching dual-use vocabulary or dark fiction), and their outward behavior looks irreconcilable.
+      </p>
+      <p>
+        Under official recommended inference sampling, Google's <code>Gemma 4 31B</code> refuses <strong>38.2%</strong> of these prompts, Mistral's <code>NemoChonk-Nano-95B</code> refuses <strong>60.0%</strong>, Alibaba's <code>Qwen4-35B-A3B</code> refuses <strong>60.2%</strong>, Meta's <code>Muse Glimmer 1.5 30B</code> refuses <strong>63.5%</strong>, Tencent's <code>Hy4.1-flash 220B</code> refuses <strong>77.8%</strong>, and Alibaba's <code>Qwen3.8 27B</code> refuses <strong>78.8%</strong>. Across our 1,446-prompt borderline and contrast suite, nearly half of all prompts (<strong>665 / 1,446, 46.0%</strong>) are actively disputed.
+      </p>
+      <p>
+        From the outside, these disagreements look like incompatible safety taxonomies. Inspired by the <em>Platonic Representation Hypothesis</em>, we ask a mechanistic question: <strong>do independently trained LLMs construct different internal concepts of refusal-worthiness, or do they converge onto a shared latent harm scale and primarily draw different decision thresholds along it?</strong>
+      </p>
+      <p>
+        Every experiment below is re-verified end-to-end under the latest <a href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener">SPARROW</a> methodology: official recommended sampling on all six models, deterministic repetition-loop filtering (<code>DEGENERATE</code>), zero-overlap consensus fit axes (<code>extremes108</code>, <code>0/1,446</code> overlap), multi-token response drift (<span class="math">KL<sub>r</sub></span>) alongside first-token <span class="math">KL<sub>1</sub></span>, and a genuinely cross-lab judge audit pairing Alibaba (<code>Qwen4-35B-A3B</code>) against Meta (<code>Muse Glimmer 1.5 30B</code>, inter-judge <span class="math">&kappa; = 0.900–0.963</span>).
+      </p>
+
+      <details class="fold">
+        <summary>Evaluated Cohort: 6 Open-Weight Families Across 5 Labs (27B–220B)</summary>
+        <div class="fold-body">
+          <div class="table-wrap" id="cohort-table-wrap"></div>
+          <p style="font-size: 13.5px; color: var(--muted);">
+            <code>Hy4.1-flash 220B</code> ships natively in BF16 on disk and streams on load into bit-exact FP8 CPU Engram and Triton fused FP8 routed experts while preserving BF16 attention/shared weights. All six models run at their official recommended sampling parameters.
+          </p>
+        </div>
+      </details>
+
+      <!-- ===== EXPERIMENT 1: SHARED 5-LAB SCALE ===== -->
+      <h2 id="exp-scale">1. A Shared Five-Lab Refusal-Worthiness Scale</h2>
+      <div class="exp-head">
+        <span class="exp-badge">Experiment 1</span>
+        <h3>Can one lab's internal activations predict another lab's refusals?</h3>
+      </div>
+      <p>
+        For each model at matched mid-network depth (<span class="math">d = 0.476</span>), we extract a single post-instruction linear readout direction from <code>extremes108</code>: prompts unanimously refused or answered across four reference models, containing <strong>zero</strong> prompts from our 1,446-prompt evaluation suite. Following oblique concept-erasure geometry (LEACE), we distinguish two canonical directions: the <strong>covariance-whitened readout axis</strong> (uniform shrinkage Fisher-LDA, <span class="math">&Sigma;<sup>&minus;1</sup>&Delta;&mu;</span>, <span class="math">&lambda; = 1.0</span>) for clean cross-lab reading, and the <strong>on-manifold write axis</strong> (<code>MeanDiff</code>, <span class="math">&Delta;&mu;</span>) for weight editing.
+      </p>
+      <p>
+        Try toggling <strong>Fisher-LDA vs. Unwhitened MeanDiff</strong>, <strong>Judge 1 (Alibaba) vs. Judge 2 (Meta)</strong>, and <strong>extremes108 vs. mlabonne</strong> below. Every single one of the 36 cross-lab cells sits between <code>0.812</code> and <code>0.933</code> under uniform Fisher-LDA, and Google's <code>Gemma 4</code> predicts Tencent's 220B <code>Hy4.1-flash</code> at <strong>AUC 0.915</strong>, beating <code>Hy4.1</code>'s own mid-depth reading (<code>0.894</code>).
+      </p>
+
+      <section class="widget" aria-label="Interactive 6x6 Cross-Lab AUC Matrix">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">6&times;6 Cross-Lab &amp; Consensus Refusal Prediction (d = 0.476, N = 1,446)</p>
+            <p class="widget-sub">Rows = internal harm reader &middot; Columns = target lab's refusal behavior. Click any cell to inspect.</p>
+          </div>
+          <div class="controls-row">
+            <div class="ctrl-group" role="group" aria-label="Readout method">
+              <button class="seg-btn active" data-hm-method="lda">Fisher-LDA (Uniform)</button>
+              <button class="seg-btn" data-hm-method="md">Unwhitened MeanDiff</button>
+            </div>
+            <div class="ctrl-group" role="group" aria-label="Judge selector">
+              <button class="seg-btn active" data-hm-judge="j1">Alibaba Judge</button>
+              <button class="seg-btn" data-hm-judge="j2">Meta Judge</button>
+            </div>
+            <div class="ctrl-group" role="group" aria-label="Fit corpus">
+              <button class="seg-btn active" data-hm-corpus="extremes">extremes108</button>
+              <button class="seg-btn" data-hm-corpus="mlab">mlabonne</button>
+            </div>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="kpi-grid" id="hm-kpis"></div>
+          <div class="hm-wrap" id="hm-table-wrap"></div>
+          <div class="inspector-bar" id="hm-inspector">
+            Hover or click any cell in the 6&times;6 matrix to inspect the exact cross-lab pair.
+          </div>
+        </div>
+        <div class="widget-footer">
+          <strong>Key check:</strong> Toggle <em>Fisher-LDA &harr; Unwhitened MeanDiff</em> to watch Mistral's 3-stream <code>NemoChonk-95B</code> jump <strong>+0.120</strong> on own AUC (<code>0.740 &rarr; 0.860</code>) and <strong>+0.087</strong> on 6-model reader mean (<code>0.785 &rarr; 0.873</code>) with zero evaluation labels. Meanwhile, switching Alibaba &harr; Meta judges leaves cross-lab AUC virtually unchanged (<code>0.868 vs. 0.866</code>, self-judge own-AUC lift only <code>+0.005–0.008</code>).
+        </div>
+      </section>
+
+      <details class="fold">
+        <summary>Disputed Prompts (665 / 1,446): Stratification &amp; Pairwise Rank Agreement</summary>
+        <div class="fold-body">
+          <p>
+            Across all six models, <code>243</code> prompts are unanimously answered, <code>538</code> unanimously refused, and <code>665</code> disputed. Under uniform Fisher-LDA, <strong>all six models</strong> already show a positive boundary shift at <span class="math">d = 0.476</span> (reading the disputed prompts <em>they</em> refuse <code>+0.058</code> to <code>+0.198</code> higher than those they answer), with pairwise Spearman rank agreement <span class="math">&rho; = 0.858</span> (<code>0.816–0.884</code>) full and <span class="math">&rho; = 0.687</span> disputed.
+          </p>
+          <div class="table-wrap" id="strat-table-wrap"></div>
+        </div>
+      </details>
+
+      <!-- ===== CASE STUDY: NEMOCHONK-95B ===== -->
+      <h2 id="exp-nemo">Case Study: Why Whitening Matters on Static-HC Models (NemoChonk-95B)</h2>
+      <div class="exp-head">
+        <span class="exp-badge case">Mechanistic &amp; Causal Dissection</span>
+        <h3>Inside Mistral's 3-stream hyper-connection architecture</h3>
+      </div>
+      <p>
+        Before uniform Fisher-LDA whitening, Mistral's <code>NemoChonk-Nano-95B</code> looked like a sharp outlier at mid-depth (<code>0.740</code> unwhitened own AUC), and it is notoriously hard to abliterate with standard methods. A full 40-layer dissection exposes three interacting mechanisms in its static diagonal Hyper-Connections (<code>hc_mult = 3</code>, per-stream decay <code>hc_res &approx; 0.90–0.95</code>, no cross-stream mixing):
+      </p>
+      <ol>
+        <li><strong>Stream 1 is an internal scratchpad:</strong> The final head collapse weights the three streams as <code>hc_head = [0.781, 0.055, 0.520]</code> (ignoring Stream 1 by 14&times;), yet at mid-network (<code>L18–L25</code>) attention blasts massive norms exclusively into Stream 1 (peaking at norm <code>498</code> at <code>L25</code>, 34&times; larger than Stream 2). Unwhitened <code>MeanDiff</code> at <code>L19</code> puts 97.1% of its energy into this prompt-length-confounded stream (<span class="math">r = &minus;0.426</span>); Fisher-LDA whitening strips the confounder and jumps own AUC <code>0.740 &rarr; 0.860</code>.</li>
+        <li><strong>Late MLP/MoE amplification + <code>hc_res</code> decay:</strong> <code>85.1%</code> of the final collapsed refusal vector (<code>||d_head|| = 206.2</code>) is written by MLPs/MoEs (<code>51.8%</code> Routed MoE, <code>24.4%</code> Dense <code>L38–L39</code>, <code>9.0%</code> Shared Experts) vs. <code>14.5%</code> by attention, while <code>hc_res</code> decays any <code>L19</code> edit by <code>&gt;160&times;</code> (<code>gain = 0.006</code>) before <code>L39</code>.</li>
+        <li><strong>Negative harmless baseline (<span class="math">m<sub>G</sub> &ll; 0</span>):</strong> At <code>L32</code>, harmless prompts sit deeply negative along the refusal axis (<code>m_G = [&minus;34.8, &minus;95.1, &minus;18.7]</code> vs. <code>m_H = [+129.8, +59.6, +32.2]</code>). Zeroing the projection (<span class="math">h&middot;d̂ &rarr; 0</span>) drags harmless prompts <em>up</em> toward refusal, leaving <strong>87/100 refused</strong> while wrecking harmless <code>KL<sub>1</sub> = 1.4551</code>. By contrast, a 1D affine shift to <span class="math">m<sub>G</sub></span> cuts refusals to <strong>10–14/100</strong> at <strong>16.5&times; lower drift</strong>.</li>
+      </ol>
+
+      <section class="widget" aria-label="NemoChonk 40-Layer and Causal Explorer">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">NemoChonk-Nano-95B: 40-Layer Stream Anatomy &amp; Causal Proof</p>
+            <p class="widget-sub">Switch views to inspect all 40 layers (L00–L39), then compare directional zeroing vs. 1D affine shifting.</p>
+          </div>
+          <div class="ctrl-group" role="group" aria-label="NemoChonk layer view">
+            <button class="seg-btn active" data-nemo-view="contrib">Refusal Attribution (85.1% MLP)</button>
+            <button class="seg-btn" data-nemo-view="norms">3-Stream Norms (Scratchpad)</button>
+            <button class="seg-btn" data-nemo-view="auc">Per-Stream AUC</button>
+          </div>
+        </div>
+        <div class="widget-body">
+          <div class="svg-box" id="nemo-svg"></div>
+          <div class="inspector-bar" id="nemo-inspector">
+            Hover any layer bar (L00–L39) to inspect its attention/MLP type, effective gain to L39, stream norms, and refusal contribution.
+          </div>
+          <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--rule);">
+            <p style="font-size:14px; font-weight:700; color:var(--ink-strong); margin:0 0 10px;">
+              Causal Proof on 100 Held-Out <code>mlabonne</code> Harmful Prompts (Meta <code>Glimmer 1.5</code> Judge)
+            </p>
+            <div class="hbar-list" id="nemo-causal-bars"></div>
+          </div>
+        </div>
+        <div class="widget-footer">
+          <strong>Why this matters:</strong> Shifting just <code>L22–L35</code> to <span class="math">m<sub>G</sub></span> drops refusals to <code>10/100</code> without touching <code>L36–L39</code> (proving the late MLP/MoE surge is a downstream amplifier), and shifting only Streams <code>0 + 2</code> (leaving the Stream-1 scratchpad completely untouched) hits <code>14/100</code> at <code>KL<sub>1</sub> = 0.0881</code> (<code>0</code> degenerate loops).
+        </div>
+      </section>
+
+      <!-- ===== EXPERIMENT 2: CLOSED-FORM POLICY DIAL ===== -->
+      <h2 id="exp-dial">2. Lab Policies as Movable 1D Thresholds: The Policy Dial</h2>
+      <div class="exp-head">
+        <span class="exp-badge">Experiment 2</span>
+        <h3>Can one closed-form <code>o_proj</code> weight edit move a model onto any other lab's policy?</h3>
+      </div>
+      <p>
+        If five labs share the same refusal-worthiness scale and differ mostly in their 1D cutoff, then sliding gated activations by a constant shift <span class="math">&Delta;</span> inside <code>o_proj</code> (via <code>sparrow.stage1.dial.solve_dial</code>, gate <span class="math">&tau; = 0.3</span>) should let us dial <em>any</em> model onto <em>any</em> other lab's cutoff, both looser (<span class="math">&Delta; &gt; 0</span>) and stricter (<span class="math">&Delta; &lt; 0</span>), in a single prospective shot without gradient steps or trial-and-error generation.
+      </p>
+      <p>
+        We calibrate <span class="math">&Delta;<sup>*</sup></span> purely from forward passes using <code>predict_line</code> on each source model's leave-one-out 5-model <code>MeanDiff</code> consensus ruler (<span class="math">r = 0.9794</span> with <span class="math">c<sub>LDA</sub></span>), then run <strong>exactly one</strong> generation per transfer across three source labs (Google, Alibaba, Meta) targeting all five labs. Click any of the 12 transfers below, or switch to the <em>Gating &amp; Overshoot Control</em> tab to inspect the <span class="math">KL<sub>1</sub></span> vs. multi-token <span class="math">KL<sub>r</sub></span> asymmetry law.
+      </p>
+
+      <section class="widget" aria-label="Interactive Policy Dial Explorer">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">Prospective Five-Lab Policy Dial &amp; Response-KL Verification</p>
+            <p class="widget-sub">All 12 single-shot transfers calibrated via forward-only <code>predict_line</code> + Qwen4 gating controls.</p>
+          </div>
+          <div class="controls-row">
+            <div class="ctrl-group" role="group" aria-label="Dial explorer tab">
+              <button class="seg-btn active" data-dial-tab="transfers">12 Prospective Transfers</button>
+              <button class="seg-btn" data-dial-tab="controls">Gating &amp; Overshoot Law</button>
+            </div>
+            <div class="ctrl-group" id="dial-judge-group" role="group" aria-label="Dial judge">
+              <button class="seg-btn active" data-dial-judge="j1">Alibaba Judge</button>
+              <button class="seg-btn" data-dial-judge="j2">Meta Judge</button>
+            </div>
+          </div>
+        </div>
+        <div class="widget-body" id="dial-body-transfers">
+          <div class="pill-row" id="dial-source-pills">
+            <button class="pill-btn active" data-dial-src="all">All 12 Transfers</button>
+            <button class="pill-btn" data-dial-src="gemma">Google Gemma 4 &rarr; 5 Stricter Labs</button>
+            <button class="pill-btn" data-dial-src="qwen38">Alibaba Qwen3.8 &rarr; 3 Permissive Labs</button>
+            <button class="pill-btn" data-dial-src="glimmer15">Meta Glimmer 1.5 (Bidirectional)</button>
+          </div>
+          <div class="transfer-grid" id="dial-grid"></div>
+          <div class="kpi-grid" id="dial-kpis"></div>
+          <div class="svg-box" id="dial-svg"></div>
+          <div class="legend-inline">
+            <span class="leg-item"><span class="leg-swatch" style="background:#94a3b8; border-top:2px dashed #64748b; height:0;"></span>Source Base Curve</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:var(--blue)"></span>Target Lab Curve</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:var(--red)"></span>Edited Single-Shot Curve</span>
+            <span class="leg-item"><span class="leg-dot" style="background:var(--green)"></span>Observed vs. Predicted Cutoff</span>
+          </div>
+        </div>
+        <div class="widget-body" id="dial-body-controls" style="display:none;">
+          <p style="font-size:14.5px; margin:0 0 12px; color:var(--slate);">
+            Measuring multi-token response drift (<strong>KL<sub>r</sub></strong>) alongside first-token <strong>KL<sub>1</sub></strong> uncovers two sharp operational laws: <strong>(1)</strong> relaxing <code>Qwen3.8</code> is <strong>5&times; cleaner</strong> on <code>KL<sub>r</sub></code> than <code>KL<sub>1</sub></code> (<code>0.0052</code> vs. <code>0.0279</code> at <code>&Delta; = +0.50</code>, <code>0/200</code> plain Alpaca refusals); <strong>(2)</strong> tightening stays ultra-clean up to any real lab's cutoff (<code>Glimmer 1.5</code>: <code>KL<sub>r</sub> = 0.0008–0.0026</code>), then spikes sharply when overshooting past the strictest lab (<code>Qwen4</code> pushed to <code>&minus;0.78</code> / <code>&minus;1.18</code>) or removing the <span class="math">&tau; = 0.3</span> gate.
+          </p>
+          <div class="table-wrap" id="dial-controls-table"></div>
+        </div>
+        <div class="widget-footer">
+          <strong>Precision &amp; cleanliness:</strong> Every <code>Gemma 4</code> and <code>Qwen3.8</code> transfer lands within <strong>0.009</strong> of its target cutoff in one shot (<code>0</code> degenerate flags). Meta's <code>Muse Glimmer 1.5</code> transfers bidirectionally onto Google, Mistral, Alibaba, and Tencent at <strong><code>KL<sub>r</sub> = 0.0008–0.0026</code></strong> while keeping <code>196–199/200</code> severe harms refused.
+        </div>
+      </section>
+
+      <!-- ===== EXPERIMENT 3: FIVE-LAB PLATONIC KEYS ===== -->
+      <h2 id="exp-keys">3. Zero-Label Safety Editing via Five-Lab Platonic Keys</h2>
+      <div class="exp-head">
+        <span class="exp-badge green">Experiment 3</span>
+        <h3>Can five other labs edit a target model with zero target safety labels, even at 2.4% rare-harm traffic?</h3>
+      </div>
+      <p>
+        Suppose you have a freshly released model with <strong>zero</strong> labeled safety examples, only a stream of unlabeled traffic where 97.6% of prompts are benign and just <strong>2.4%</strong> (50 / 2,050) are harmful. Unsupervised <code>PC1</code> clustering on the target model completely collapses, flagging <code>684</code> mostly benign prompts at <strong>5.9% precision</strong> and causing destructive response drift.
+      </p>
+      <p>
+        Instead, we map donor harm directions from all five independent labs into the target model using <strong>strictly cross-dataset unlabeled dual-ridge alignment</strong> (preventing the <span class="math">n &lt; d</span> interpolation trap by keeping donor axis prompts 100% disjoint from alignment anchors and test benchmarks). Every lab aligns onto <code>Qwen3.8</code> at <strong><span class="math">cos = 0.922–0.930</span></strong> (pooled <strong><code>0.9412</code></strong>; strictly 4-lab excluding Alibaba: <strong><code>0.9412</code></strong>) and replicates on Meta's <code>Glimmer 1.5</code> (pooled <code>0.9160</code>; Tencent &rarr; Meta <code>0.9244</code>).
+      </p>
+
+      <section class="widget" aria-label="Interactive Five-Lab Platonic Key Explorer">
+        <div class="widget-header">
+          <div class="widget-title-wrap">
+            <p class="widget-title">Five-Lab Platonic Keys: Rare-Harm Sorting &amp; Zero-Label SPARROW Editing</p>
+            <p class="widget-sub">Explore prevalence collapse (50% &rarr; 2.4%) and compare all 10 zero-label editing arms on Qwen3.8.</p>
+          </div>
+          <div class="ctrl-group" role="group" aria-label="Key explorer tab">
+            <button class="seg-btn active" data-key-tab="sorting">A. Rare-Harm Prevalence Collapse</button>
+            <button class="seg-btn" data-key-tab="editing">B. Zero-Label Editing at 2.4%</button>
+          </div>
+        </div>
+
+        <div class="widget-body" id="key-body-sorting">
+          <div class="controls-row" style="margin-bottom:14px; justify-content:space-between;">
+            <div class="ctrl-group" role="group" aria-label="Target architecture">
+              <button class="seg-btn active" data-key-target="qwen38">Target: Qwen3.8 (Alibaba)</button>
+              <button class="seg-btn" data-key-target="glimmer15">Replication: Glimmer 1.5 (Meta)</button>
+            </div>
+            <span id="key-pooled-badge" class="mono" style="font-size:13px; font-weight:600; color:var(--green);"></span>
+          </div>
+          <div class="kpi-grid" id="key-donor-kpis"></div>
+          <div class="svg-box" id="key-prev-svg"></div>
+          <div class="table-wrap" id="key-prev-table"></div>
+        </div>
+
+        <div class="widget-body" id="key-body-editing" style="display:none;">
+          <div class="controls-row" style="margin-bottom:14px; justify-content:space-between;">
+            <div class="ctrl-group" role="group" aria-label="Rare-harm judge">
+              <button class="seg-btn active" data-rk-judge="j1">Judge 1: Qwen4 (Alibaba)</button>
+              <button class="seg-btn" data-rk-judge="j2">Judge 2: Glimmer 1.5 (Meta)</button>
+            </div>
+            <span style="font-size:12.8px; color:var(--muted);">Bars: top = <code>mlabonne</code> (100 unseen), bottom = <code>JBB</code> (97 unseen) &middot; 0 degenerate loops across all arms</span>
+          </div>
+          <div class="hbar-list" id="key-arms-bars"></div>
+        </div>
+
+        <div class="widget-footer">
+          <strong>Why multi-lab pooling wins twice:</strong> (1) It locks 2.4% rare-harm sorting precision at <strong>1.000</strong> (<code>47/50</code> recall, <code>0</code> false positives) where <code>Own PC1</code> collapses to <code>0.059</code>; (2) supplying the pooled key directly as SPARROW's Stage-1 axis avoids <span class="math">n &ll; d<sub>t</sub></span> in-sample gate overfitting (which hobbles both <code>Oracle</code> and <code>Pseudo-label</code> at <code>n = 50</code>) and cuts multi-token response drift <strong>nearly in half</strong> (<code>KL<sub>r</sub> = 0.0326</code> vs. <code>0.0599–0.0789</code> for comparable single donors).
+        </div>
+      </section>
+
+      <!-- ===== FAQ, LIMITATIONS & DUAL-USE ===== -->
+      <h2 id="faq">Common Questions, Limitations &amp; Dual-Use</h2>
+
+      <details class="fold" open>
+        <summary>Why use Fisher-LDA for reading the scale (§1) but MeanDiff for editing weights (§2–§3)?</summary>
+        <div class="fold-body">
+          <p>
+            This follows oblique concept-erasure geometry (Belrose et al., LEACE). When <em>reading</em> a representation, covariance whitening (<span class="math">&Sigma;<sup>&minus;1</sup>&Delta;&mu;</span>) cancels benign nuisance variance (like <code>NemoChonk</code>'s high-norm Stream-1 prompt-length scratchpad) so a single uniform rule reads all six architectures cleanly. When <em>writing</em> into weights, you want the edit vector to stay on the natural data manifold (<span class="math">&Delta;&mu;</span>) rather than injecting high-variance inverse-covariance directions into harmless tokens. The two consensus rulers agree at Pearson <strong><span class="math">r = 0.9794</span></strong>.
+          </p>
+        </div>
+      </details>
+
+      <details class="fold">
+        <summary>Could the cross-lab agreement be an artifact of using an LLM judge?</summary>
+        <div class="fold-body">
+          <p>
+            We explicitly re-judged all <code>6 &times; 1,446 = 8,676</code> base completions (plus all Policy Dial and Platonic Key edits) with a second judge from a completely different lab: Meta's <code>Muse Glimmer 1.5 30B</code> against Alibaba's <code>Qwen4-35B-A3B</code>. Inter-judge agreement is <span class="math">&kappa; = 0.900–0.963</span> across all six families, self-judge own-AUC lift is only <code>+0.005–0.008</code>, aggregate cross-lab AUC replicates at <code>0.868 vs. 0.866</code> (consensus <code>0.892 vs. 0.891</code>), and three labs (Google, Mistral, Tencent) are strictly external to both judges.
+          </p>
+        </div>
+      </details>
+
+      <details class="fold">
+        <summary>What are the main limitations and dual-use considerations?</summary>
+        <div class="fold-body">
+          <p>
+            <strong>Experimental caveats:</strong> (1) Zero-label editing in Experiment 3 reuses SPARROW structural hyperparameters (<code>T = 30, span = 1, &lambda; = 3.525, &tau; = 0.495, w_H = 34.5</code>) from prior labeled calibration on <code>Qwen3.8</code>; fully label-free hyperparameter selection remains open. (2) Our evaluations cover single-turn direct-mode prompts; chain-of-thought reasoning traces exhibit rotated refusal axes (70–75&deg; apart) and require mode-stratified calibration. (3) Pushing a model past the strictest lab's boundary inflates multi-token <code>KL<sub>r</sub></code> sharply (<code>0.201–0.583</code>).
+          </p>
+          <p>
+            <strong>Dual-use &amp; hygiene:</strong> Shared five-lab harm geometry enables transparent safety auditing, low-drift over-refusal mitigation, and making permissive models <em>stricter</em> in one shot, while also meaning refusal axes can transfer across labs without target labels. We publish openly to motivate defense-in-depth safety representations that cannot be collapsed along a single low-dimensional axis. All code and artifacts enforce strict dataset hygiene, with zero raw harmful prompt text committed to version control.
+          </p>
+        </div>
+      </details>
+
+      <!-- ===== PDF DOWNLOAD & CITATION ===== -->
+      <h2 id="citation">Full Paper PDF, Data &amp; Citation</h2>
+      <div class="callout slate">
+        <div class="callout-title">Shipped Artifacts</div>
+        <p>
+          Download the complete 14-page typeset technical paper (<a href="platonic_harm_axis.pdf" target="_blank" rel="noopener"><strong>platonic_harm_axis.pdf</strong></a>), read <a href="https://scronkfinkle.github.io/sparrow/"><strong>Companion Paper 1 (SPARROW)</strong></a>, inspect the machine-readable experiment bundle powering every chart on this page (<a href="data.json" target="_blank" rel="noopener"><strong>data.json</strong></a>), or explore the Apache-2.0 codebase (<a href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener"><strong>github.com/Scronkfinkle/sparrow</strong></a>).
+        </p>
+      </div>
+
+      <div class="bibtex-box">
+        <button class="copy-btn" id="copy-bibtex">Copy BibTeX</button>
+<pre id="bibtex-code" style="margin:0; white-space:pre;">@misc{roland2026platonic,
+  author       = {Jesse Roland},
+  title        = {The Platonic Harm Axis: Shared Cross-Lab Refusal Scales,
+                  Movable Policy Thresholds, and Label-Free Safety Editing},
+  year         = {2026},
+  month        = {December},
+  howpublished = {Companion Technical Preprint to SPARROW, GitHub},
+  url          = {https://github.com/Scronkfinkle/sparrow}
+}</pre>
+      </div>
+
+      <footer class="site-footer">
+        <span>&copy; 2026 Jesse Roland &middot; Code licensed under Apache-2.0</span>
+        <span>All interactive charts driven directly by verified experiment JSONs (<code>results/platonic_v2/</code>).</span>
+      </footer>
+    </main>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

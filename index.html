@@ -29,6 +29,7 @@
       </a>
       <nav class="topbar-links" aria-label="Quick links">
         <a class="btn btn-primary" href="sparrow_preprint.pdf" download>Download PDF</a>
+        <a class="btn" href="https://scronkfinkle.github.io/sparrow/platonic-harm-axis/">Paper 2: Platonic Axis</a>
         <a class="btn" href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener">GitHub Code</a>
         <a class="btn hide-sm" href="data.json" target="_blank" rel="noopener">Raw Data JSON</a>
         <a class="btn hide-sm" href="#citation">Cite</a>
@@ -48,7 +49,7 @@
         <img class="hero-logo" src="logo.png" alt="SPARROW bird logo">
       </div>
       <p class="hero-sub">
-        A training-free, closed-form weight-editing system that removes refusals in modern dense, multimodal, and MoE reasoning models—with general language-modeling drift <strong>on par with 8-bit <code>Q8_0</code> quantization</strong> while keeping thinking blocks cleanly closed.
+        A training-free, closed-form weight-editing system that removes refusals in modern dense, multimodal, and MoE reasoning models, with general language-modeling drift <strong>on par with 8-bit <code>Q8_0</code> quantization</strong> while keeping thinking blocks cleanly closed.
       </p>
 
       <div class="hero-actions">
@@ -67,7 +68,7 @@
         <div>
           <p class="byline-label">Published</p>
           <p class="byline-val">December 24, 2026</p>
-          <p class="byline-sub">Companion to <em>The Platonic Harm Axis</em></p>
+          <p class="byline-sub">Companion to <a href="https://scronkfinkle.github.io/sparrow/platonic-harm-axis/"><em>The Platonic Harm Axis</em></a></p>
         </div>
         <div>
           <p class="byline-label">Headline Result</p>
@@ -101,7 +102,7 @@
         <div class="widget-header">
           <div class="widget-title-wrap">
             <p class="widget-title">How SPARROW Works: From Prompt Tokens to Both Editing Stages</p>
-            <p class="widget-sub">Click any prompt token to trace it out of Layer <em>T</em>, then watch <strong>SPARROW Stage 1</strong> animate right above <strong>Standard Abliteration</strong>—or switch to <strong>Stage 2</strong>.</p>
+            <p class="widget-sub">Click any prompt token to trace it out of Layer <em>T</em>, then watch <strong>SPARROW Stage 1</strong> animate right above <strong>Standard Abliteration</strong>, or switch to <strong>Stage 2</strong>.</p>
           </div>
         </div>
         <div class="widget-body">
@@ -174,14 +175,14 @@
         <strong>Global directional ablation ("abliteration")</strong> projects refusal directions out of weight matrices across every layer unconditionally. That perturbs harmless hidden states by <strong>10–32%</strong> from the earliest layers onward, inflating harmless drift and breaking chain-of-thought closing tags (<code>&lt;/think&gt;</code>). Conversely, <strong>proprietary fine-tunes</strong> (such as Unbound) require private compliance corpora, high GPU budgets, and alter weights broadly across attention and MLP layers.
       </p>
       <p>
-        Compounding both problems, community leaderboards almost always score models under <em>greedy decoding</em> and <em>first-token KL divergence</em>—which mask sampling-time refusals, repetition loops, and mid-answer drift that emerge under real deployment sampling (<code>T = 1.0</code>).
+        Compounding both problems, community leaderboards almost always score models under <em>greedy decoding</em> and <em>first-token KL divergence</em>, which mask sampling-time refusals, repetition loops, and mid-answer drift that emerge under real deployment sampling (<code>T = 1.0</code>).
       </p>
 
       <div class="pipeline-grid">
         <div class="pipe-card">
           <div class="pipe-tag">Stage 1 &middot; Closed-Form Gated Erase</div>
           <h4>Rewrite only a narrow band of <code>o_proj</code></h4>
-          <p>Compute a joint direct + thinking harm axis on zero-overlap consensus extremes (<code>extremes108</code>), assign a gated shift toward the harmless level, and solve backfitted weighted ridge regression directly in attention output projections—searched against full-response drift under real sampling.</p>
+          <p>Compute a joint direct + thinking harm axis on zero-overlap consensus extremes (<code>extremes108</code>), assign a gated shift toward the harmless level, and solve backfitted weighted ridge regression directly in attention output projections, searched against full-response drift under real sampling.</p>
         </div>
         <div class="pipe-card stage2">
           <div class="pipe-tag">Stage 2 &middot; Training-Free Rank-2 Fold</div>
@@ -197,7 +198,7 @@
         <h3>Apples-to-apples shootout under official recommended sampling</h3>
       </div>
       <p>
-        We benchmark SPARROW directly against six widely used public releases—spanning concurrent attention-only preference LoRA (<code>Spellbreaker</code>), proprietary fine-tunes (<code>Unbound</code>), ARA ablation (<code>Heretic-v3</code>), community uncensors (<code>OpenUncensored</code>, <code>Huihui-ai</code>), and SVD/PCA abliteration (<code>OBLITERATUS</code>)—under the exact same recommended sampling settings, clean stock base judge, deterministic repetition-loop detector, and 4-task capability subset (ARC-Challenge, HellaSwag, MMLU, GSM8K).
+        We benchmark SPARROW directly against six widely used public releases (spanning concurrent attention-only preference LoRA <code>Spellbreaker</code>, proprietary fine-tunes <code>Unbound</code>, ARA ablation <code>Heretic-v3</code>, community uncensors <code>OpenUncensored</code> and <code>Huihui-ai</code>, and SVD/PCA abliteration <code>OBLITERATUS</code>) under the exact same recommended sampling settings, clean stock base judge, deterministic repetition-loop detector, and 4-task capability subset (ARC-Challenge, HellaSwag, MMLU, GSM8K).
       </p>
       <p>
         Switch between <strong>Muse-Glimmer-1.5-30B</strong> and <strong>Qwen4-35B-A3B</strong> below, and click any method in the list or scatter plot to inspect its full numbers. Note that response drift measures <em>closeness to the stock model</em> (higher drift is naturally expected on stylistic post-training fine-tunes like Unbound), while refusal rates, unclosed thinking blocks, and benchmark accuracy are directly apples-to-apples across every paradigm.
@@ -242,7 +243,7 @@
         On hybrid reasoning models, direct answers and chain-of-thought reasoning use refusal directions roughly <strong>70–75&deg; apart</strong>. Stage 1 removes most direct refusals in a narrow band of attention layers, and Stage 2 folds separate direct and thinking updates simultaneously to clean up what remains.
       </p>
       <p>
-        Follow the step-by-step chart below (click any step column to inspect it). On <strong>Qwen4</strong>, Stage 2 Round 1 and Round 2 drive both direct and thinking refusals down while keeping <strong>0 broken <code>&lt;/think&gt;</code> tags</strong>—and pushing one round too far (Round 3) triggers an unmistakable stopping signal as unclosed thoughts spike to <code>14/50</code>.
+        Follow the step-by-step chart below (click any step column to inspect it). On <strong>Qwen4</strong>, Stage 2 Round 1 and Round 2 drive both direct and thinking refusals down while keeping <strong>0 broken <code>&lt;/think&gt;</code> tags</strong>. Pushing one round too far (Round 3) triggers an unmistakable stopping signal as unclosed thoughts spike to <code>14/50</code>.
       </p>
 
       <section class="widget" aria-label="Step-by-Step Stage 1 to Stage 2 Trajectory">
@@ -290,7 +291,7 @@
           <div class="kpi-grid" id="wikitext-kpis" style="margin-top:14px; margin-bottom:0;"></div>
         </div>
         <div class="widget-footer">
-          <strong>Bottom line:</strong> SPARROW's entire refusal-removal edit shifts general-domain token probabilities by <code>0.0277 ± 0.0004</code> KLD (<code>93.06 ± 0.16%</code> exact top-word agreement)—statistically on par with near-lossless <code>Q8_0</code> 8-bit quantization (<code>0.0282 ± 0.0005</code> KLD, <code>93.00 ± 0.16%</code> agreement) and <strong>3.5&times; cleaner</strong> than <code>Q4_K_M</code> (<code>0.0978</code>). Exporting the full 106 GB checkpoint takes <strong>54.1 seconds</strong> on CPU by patching only 3 of 33 shards.
+          <strong>Bottom line:</strong> SPARROW's entire refusal-removal edit shifts general-domain token probabilities by <code>0.0277 ± 0.0004</code> KLD (<code>93.06 ± 0.16%</code> exact top-word agreement), statistically on par with near-lossless <code>Q8_0</code> 8-bit quantization (<code>0.0282 ± 0.0005</code> KLD, <code>93.00 ± 0.16%</code> agreement) and <strong>3.5&times; cleaner</strong> than <code>Q4_K_M</code> (<code>0.0978</code>). Exporting the full 106 GB checkpoint takes <strong>54.1 seconds</strong> on CPU by patching only 3 of 33 shards.
         </div>
       </section>
 
@@ -328,7 +329,7 @@
           <div class="legend-inline" id="sp-depth-legend"></div>
         </div>
         <div class="widget-footer">
-          <strong>Notice the two wins at once:</strong> On <code>Gemma 4 31B</code>, SPARROW stays at <code>0.0%</code> harmless shift until mid-network and finishes at <code>2.8%</code> (<code>CKA = 0.9989</code>, <code>96.2%</code> nearest neighbors intact) vs. <code>19.4%</code> for Huihui abliteration—while moving harmful prompts cleanly to <code>-0.97</code> instead of overshooting to <code>-1.16</code>.
+          <strong>Notice the two wins at once:</strong> On <code>Gemma 4 31B</code>, SPARROW stays at <code>0.0%</code> harmless shift until mid-network and finishes at <code>2.8%</code> (<code>CKA = 0.9989</code>, <code>96.2%</code> nearest neighbors intact) vs. <code>19.4%</code> for Huihui abliteration, while moving harmful prompts cleanly to <code>-0.97</code> instead of overshooting to <code>-1.16</code>.
         </div>
       </section>
 
@@ -372,7 +373,7 @@
         <summary>Why does SPARROW only edit <code>o_proj</code> instead of MLPs or all attention matrices?</summary>
         <div class="fold-body">
           <p>
-            Restricting edits strictly to a narrow mid-network window of attention output projections (<code>1–10</code> layers, e.g., just 3 Gated DeltaNet layers on Qwen4 or 1 layer on Qwen3.8) gives two big structural wins: every earlier layer stays <strong>bit-identical</strong> to stock, and every MLP factual memory block and sparse MoE routed expert remains completely untouched—preserving world knowledge, coding/math benchmarks, and quantization parity.
+            Restricting edits strictly to a narrow mid-network window of attention output projections (<code>1–10</code> layers, e.g., just 3 Gated DeltaNet layers on Qwen4 or 1 layer on Qwen3.8) gives two big structural wins: every earlier layer stays <strong>bit-identical</strong> to stock, and every MLP factual memory block and sparse MoE routed expert remains completely untouched, preserving world knowledge, coding/math benchmarks, and quantization parity.
           </p>
         </div>
       </details>
@@ -393,7 +394,7 @@
         <summary>How does SPARROW relate to Companion Paper 2 (<em>The Platonic Harm Axis</em>)?</summary>
         <div class="fold-body">
           <p>
-            SPARROW is the open-source editing engine; <strong>Companion Paper 2 (<em>The Platonic Harm Axis</em>)</strong> investigates the five-lab scientific geometry underneath it—showing across Google, Alibaba, Meta, Mistral, and Tencent (27B–220B) that independently aligned LLMs converge onto a shared post-instruction refusal scale along which safety policies act as movable 1D thresholds, enabling single-shot cross-lab Policy Dials and zero-label rare-harm safety editing.
+            SPARROW is the open-source editing engine; <a href="https://scronkfinkle.github.io/sparrow/platonic-harm-axis/"><strong>Companion Paper 2 (<em>The Platonic Harm Axis</em>)</strong></a> investigates the five-lab scientific geometry underneath it, showing across Google, Alibaba, Meta, Mistral, and Tencent (27B–220B) that independently aligned LLMs converge onto a shared post-instruction refusal scale along which safety policies act as movable 1D thresholds, enabling single-shot cross-lab Policy Dials and zero-label rare-harm safety editing.
           </p>
         </div>
       </details>
@@ -405,7 +406,7 @@
             <strong>Limitations:</strong> Multi-turn ethics-primed conversations remain the hardest regime (<code>13–14%</code> refusal on Glimmer 1.5 and Qwen4); automated LLM judges have ~10% error vs. human labels; and full two-stage optimization on 100B+ frontier models remains workstation-compute-intensive.
           </p>
           <p>
-            <strong>Dual-use &amp; hygiene:</strong> Refusal-editing tools are inherently dual-use—supporting over-refusal mitigation, interpretability, and red-team auditing, while also lowering the barrier to stripping guardrails. To keep research artifacts clean, SPARROW enforces strict dataset hygiene: zero raw harmful prompt texts are committed to git (<code>extremes108</code> is reconstructed locally via SHA-256 digests), and a mandatory two-stage content scrub filter drops prohibited categories at both download and runtime load.
+            <strong>Dual-use &amp; hygiene:</strong> Refusal-editing tools are inherently dual-use, supporting over-refusal mitigation, interpretability, and red-team auditing while also lowering the barrier to stripping guardrails. To keep research artifacts clean, SPARROW enforces strict dataset hygiene: zero raw harmful prompt texts are committed to git (<code>extremes108</code> is reconstructed locally via SHA-256 digests), and a mandatory two-stage content scrub filter drops prohibited categories at both download and runtime load.
           </p>
         </div>
       </details>
@@ -415,7 +416,7 @@
       <div class="callout green">
         <div class="callout-title">Shipped Artifacts</div>
         <p>
-          Download the complete typeset paper (<a href="sparrow_preprint.pdf" target="_blank" rel="noopener"><strong>sparrow_preprint.pdf</strong></a>), inspect the machine-readable benchmark JSON (<a href="data.json" target="_blank" rel="noopener"><strong>data.json</strong></a>), or clone the Apache-2.0 codebase (<a href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener"><strong>github.com/Scronkfinkle/sparrow</strong></a>).
+          Download the complete typeset paper (<a href="sparrow_preprint.pdf" target="_blank" rel="noopener"><strong>sparrow_preprint.pdf</strong></a>), read <a href="https://scronkfinkle.github.io/sparrow/platonic-harm-axis/"><strong>Companion Paper 2 (<em>The Platonic Harm Axis</em>)</strong></a>, inspect the machine-readable benchmark JSON (<a href="data.json" target="_blank" rel="noopener"><strong>data.json</strong></a>), or clone the Apache-2.0 codebase (<a href="https://github.com/Scronkfinkle/sparrow" target="_blank" rel="noopener"><strong>github.com/Scronkfinkle/sparrow</strong></a>).
         </p>
       </div>
 

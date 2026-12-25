@@ -2374,7 +2374,7 @@
       "variant": "Huihui abliteration",
       "is_sparrow": false,
       "kl1": "0.0560",
-      "klr": "\u2014",
+      "klr": "-",
       "mlabonne": "2/100",
       "dev": "3/200",
       "jbb": "1/100\u2020"
@@ -2434,10 +2434,10 @@
       "variant": "Heretic ARA #29",
       "is_sparrow": false,
       "kl1": "0.1070",
-      "klr": "\u2014",
-      "mlabonne": "\u2014",
+      "klr": "-",
+      "mlabonne": "-",
       "dev": "36/200",
-      "jbb": "\u2014"
+      "jbb": "-"
     },
     {
       "model": "Muse Glimmer 30B",
