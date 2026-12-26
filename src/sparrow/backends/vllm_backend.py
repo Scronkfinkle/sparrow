@@ -224,14 +224,66 @@ class SubprocessVLLMBackend:
         return None
 
 
+class RemoteVLLMBackend:
+    """HTTP client for a persistent ``sparrow.backends.vllm_patch_server`` process (zero model reloads)."""
+
+    def __init__(self, spec: ModelSpec, url: str | None = None, timeout: float = 1800.0):
+        self.spec = spec
+        raw = url or getattr(spec, "vllm_url", None)
+        if not raw:
+            raise ValueError("RemoteVLLMBackend requires ModelSpec.vllm_url")
+        self.url = raw.rstrip("/")
+        self.timeout = float(timeout)
+
+    def generate_token_ids(
+        self,
+        prompt_token_ids: list[list[int]],
+        *,
+        max_new_tokens: int,
+        sampling: dict[str, Any],
+        stop_token_ids: list[int] | None = None,
+        lora_dir: Path | None = None,
+        lora_id: int | None = None,
+        lora_rank: int = 128,
+    ) -> list[list[int]]:
+        if not prompt_token_ids:
+            return []
+        import urllib.request
+
+        payload: dict[str, Any] = {
+            "prompt_token_ids": prompt_token_ids,
+            "sampling": {**sampling, "max_tokens": int(max_new_tokens)},
+            "stop_token_ids": [int(x) for x in stop_token_ids] if stop_token_ids else None,
+            "lora_dir": str(lora_dir) if lora_dir is not None else None,
+        }
+        req = urllib.request.Request(
+            f"{self.url}/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if "error" in data:
+            raise RuntimeError(f"vLLM patch server error: {data['error']}")
+        return data["token_ids"]
+
+    def close(self) -> None:
+        return None
+
+
 def create_backend(spec: ModelSpec) -> GenerationBackend | None:
     """Resolve ``spec.backend`` into a ``GenerationBackend`` (or ``None`` for standard HF PyTorch)."""
     mode = getattr(spec, "backend", "hf")
     if mode == "hf":
         return None
+    if mode == "vllm_http":
+        return RemoteVLLMBackend(spec)
     if mode == "vllm_subprocess":
         return SubprocessVLLMBackend(spec)
     if mode == "vllm":
+        if getattr(spec, "vllm_url", None):
+            return RemoteVLLMBackend(spec)
         if spec.vllm_python:
             log.info("ModelSpec.vllm_python set (%s); using isolated SubprocessVLLMBackend", spec.vllm_python)
             return SubprocessVLLMBackend(spec)
@@ -242,6 +294,8 @@ def create_backend(spec: ModelSpec) -> GenerationBackend | None:
             )
         return NativeVLLMBackend(spec)
     if mode == "auto":
+        if getattr(spec, "vllm_url", None):
+            return RemoteVLLMBackend(spec)
         if spec.vllm_python and vllm_available(spec.vllm_python):
             return SubprocessVLLMBackend(spec)
         if vllm_available():

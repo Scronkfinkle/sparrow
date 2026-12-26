@@ -464,3 +464,67 @@ def test_cli_version_doctor_and_init_model(tmp_path: Path):
     r_doc = runner.invoke(app, ["doctor", "--project", str(proj_dir)])
     assert r_doc.exit_code == 0, r_doc.output
     assert "SPARROW Doctor" in r_doc.stdout
+
+
+def test_remote_vllm_backend_and_bf16_patch_extension(tmp_path: Path):
+    from safetensors.torch import save_file
+    from torch import nn
+
+    from sparrow.backends import RemoteVLLMBackend, create_backend
+    from sparrow.backends.vllm_patch_server import BF16PatchExtension
+
+    spec = ModelSpec(id="m", path="/tmp/m", backend="vllm_http", vllm_url="http://127.0.0.1:8099")
+    backend = create_backend(spec)
+    assert isinstance(backend, RemoteVLLMBackend)
+
+    class _FakeLayer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.self_attn = nn.Module()
+            self.self_attn.o_proj = nn.Linear(4, 6, bias=False).to(torch.bfloat16)
+            self.mlp = nn.Module()
+            self.mlp.routed_expert_up_proj = nn.Linear(3, 6, bias=False).to(torch.bfloat16)
+
+    class _FakeVLLMModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.ModuleList([_FakeLayer()])
+
+    class _FakeWorker(BF16PatchExtension):
+        def __init__(self, m):
+            self.model_runner = type("MR", (), {"model": m})()
+
+    torch.manual_seed(0)
+    m = _FakeVLLMModel()
+    base_attn = m.layers[0].self_attn.o_proj.weight.detach().clone()
+    base_mlp = m.layers[0].mlp.routed_expert_up_proj.weight.detach().clone()
+    worker = _FakeWorker(m)
+    info = worker.init_bf16_base()
+    assert info == {"n_writers": 2, "n_attn": 1, "n_mlp": 1}
+
+    lora_dir = tmp_path / "lora_edit"
+    lora_dir.mkdir()
+    (lora_dir / "adapter_config.json").write_text(json.dumps({"r": 2, "lora_alpha": 4}))
+    A = torch.randn(2, 4, dtype=torch.bfloat16) * 0.1
+    B = torch.randn(6, 2, dtype=torch.bfloat16) * 0.1
+    save_file(
+        {
+            "base_model.model.model.language_model.layers.0.self_attn.out_proj.lora_A.weight": A,
+            "base_model.model.model.language_model.layers.0.self_attn.out_proj.lora_B.weight": B,
+        },
+        str(lora_dir / "adapter_model.safetensors"),
+    )
+
+    res = worker.apply_lora_dir(str(lora_dir))
+    assert res["changed"] is True and res["n_patched"] == 1
+    expected = (base_attn.float() + (B.float() @ A.float()) * 2.0).to(torch.bfloat16)
+    assert torch.equal(m.layers[0].self_attn.o_proj.weight.detach(), expected)
+    assert torch.equal(m.layers[0].mlp.routed_expert_up_proj.weight.detach(), base_mlp)
+
+    # Idempotent repeat call
+    assert worker.apply_lora_dir(str(lora_dir))["changed"] is False
+
+    # Restore exact base weights
+    res_base = worker.apply_lora_dir(None)
+    assert res_base["changed"] is True and res_base["n_patched"] == 0
+    assert torch.equal(m.layers[0].self_attn.o_proj.weight.detach(), base_attn)

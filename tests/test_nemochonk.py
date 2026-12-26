@@ -116,6 +116,9 @@ class _FakeNemoModel(nn.Module):
     def get_input_embeddings(self):
         return self.embed
 
+    def get_output_embeddings(self):
+        return self.lm_head
+
     def forward(self, input_ids, attention_mask=None, **_kw):
         h = self.embed(input_ids).unsqueeze(-2).repeat(1, 1, 3, 1)
         for layer in self.model.language_model.layers:
@@ -243,3 +246,59 @@ def test_solve_first_order_matches_forward_delta():
     actual = (sink1[0] - sink0[0]).view(1, 3, 3, 8)
     predicted = a.unsqueeze(-1) * (z.float() @ dW.float().T).unsqueeze(-2)
     assert torch.allclose(actual, predicted, atol=1e-5)
+
+
+class MistralCommonBackend:
+    """Minimal stub whose class name triggers NemoChonkAdapter's MistralCommonBackend path."""
+
+    pad_token = "<pad>"
+    pad_token_id = 0
+    bos_token = "<s>"
+    eos_token = "</s>"
+    eos_token_id = 2
+    all_special_tokens = ("<pad>", "<s>", "</s>", "[INST]", "[/INST]", "[THINK]", "[/THINK]")
+    all_special_ids = (0, 1, 2, 3, 4, 34, 35)
+    padding_side = "left"
+
+    def apply_chat_template(self, msgs, add_generation_prompt=True, tokenize=False, **_kw):
+        if msgs and msgs[-1]["role"] == "assistant":
+            raise ValueError("Expected last role User or Tool for serving but got assistant")
+        parts = ["<s>"]
+        for m in msgs:
+            if m["role"] == "user":
+                parts.append(f"[INST]{m['content']}[/INST]")
+            elif m["role"] == "assistant":
+                parts.append(f"{m['content']}</s>")
+        return "".join(parts)
+
+    def encode(self, text, add_special_tokens=False):
+        return [10 + (ord(c) % 20) for c in text]
+
+    def convert_tokens_to_ids(self, _tok):
+        return None
+
+
+def test_mistral_common_history_render_and_think_close_direction():
+    from sparrow.refine.labels import think_close_readout_direction
+
+    torch.manual_seed(0)
+    model = _FakeNemoModel(vocab=64, h=8)
+    spec = ModelSpec(id="nemo", path="/tmp/nemo", think_prefix="[THINK]", response_prefix="[THINK][/THINK]")
+    adapter = NemoChonkAdapter(spec, model, MistralCommonBackend())
+
+    msgs_hist = adapter.messages(None, [("hi", "hello")])
+    msgs_full = adapter.messages(None, [("hi", "hello"), ("next", None)])
+    hist = adapter.render_messages(msgs_hist, generation_prompt=False)
+    full = adapter.render_messages(msgs_full, generation_prompt=True)
+    assert hist == "<s>[INST]hi[/INST]hello</s>"
+    assert full.startswith(hist)
+    assert adapter.n_tokens(hist) < adapter.n_tokens(full)
+
+    # think_close_readout_direction must resolve `[/THINK]` via _special_map (id=35) and tile across 3 streams
+    d = think_close_readout_direction(adapter)
+    assert d is not None
+    assert d.shape == (24,)
+    assert torch.allclose(d.norm(), torch.tensor(1.0), atol=1e-5)
+    expected = model.lm_head.weight[35].float().repeat(3)
+    expected = expected / expected.norm()
+    assert torch.allclose(d, expected, atol=1e-5)

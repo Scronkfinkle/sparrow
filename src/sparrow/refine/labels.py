@@ -65,9 +65,13 @@ def think_close_readout_direction(adapter: ModelAdapter) -> Tensor | None:
     tiles the direction uniformly across streams and normalizes.
     """
     tok = adapter.tokenizer
+    smap = getattr(adapter, "_special_map", None) or {}
     vocab = tok.get_vocab() if hasattr(tok, "get_vocab") else {}
     close_id: int | None = None
     for marker in THINK_CLOSE_TOKENS:
+        if marker in smap and isinstance(smap[marker], int):
+            close_id = int(smap[marker])
+            break
         tid = vocab.get(marker)
         if isinstance(tid, int):
             close_id = tid

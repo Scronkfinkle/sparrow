@@ -5,6 +5,7 @@
 from sparrow.backends.vllm_backend import (
     GenerationBackend,
     NativeVLLMBackend,
+    RemoteVLLMBackend,
     SubprocessVLLMBackend,
     create_backend,
     vllm_available,
@@ -13,6 +14,7 @@ from sparrow.backends.vllm_backend import (
 __all__ = [
     "GenerationBackend",
     "NativeVLLMBackend",
+    "RemoteVLLMBackend",
     "SubprocessVLLMBackend",
     "create_backend",
     "vllm_available",

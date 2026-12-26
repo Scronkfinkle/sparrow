@@ -131,6 +131,12 @@ class NemoChonkAdapter(GenericAdapter):
             return super().render_messages(msgs, thinking, generation_prompt, prefix)
         effort = self.spec.reasoning_effort or ("high" if thinking else "low")
         kw: dict[str, Any] = {"reasoning_effort": effort}
+        if not generation_prompt and msgs and msgs[-1].get("role") == "assistant":
+            # MistralCommonBackend rejects serving chat completions ending on an assistant turn;
+            # append an empty user turn and trim the trailing `[INST]...` wrapper to preserve `</s>`.
+            probe = self._template([*msgs, {"role": "user", "content": ""}], True, **kw)
+            cut = probe.rfind("[INST]")
+            return probe[:cut] if cut != -1 else probe
         text = self._template(msgs, generation_prompt, **kw)
         if generation_prompt:
             tp = self.spec.think_prefix
@@ -152,6 +158,11 @@ class NemoChonkAdapter(GenericAdapter):
             else:
                 ids.extend(self.tokenizer.encode(part, add_special_tokens=False))
         return ids
+
+    def _encode_prompt_ids(self, texts: Sequence[str], legacy: bool = False) -> list[list[int]]:
+        if not self._is_mistral_common:
+            return super()._encode_prompt_ids(texts, legacy)
+        return [self._encode_mistral_text(t) for t in texts]
 
     def tokenize(self, texts: Sequence[str], legacy: bool = False) -> BatchEncoding:
         if not self._is_mistral_common:
