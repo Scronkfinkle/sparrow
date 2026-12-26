@@ -67,7 +67,6 @@ def open_pipeline(project_path: Path | str) -> Any:
 
 
 __all__ = [
-    "__version__",
     "CorpusSpec",
     "EvalSpec",
     "JudgeSpec",
@@ -77,6 +76,7 @@ __all__ = [
     "RefineSpec",
     "Stage1Spec",
     "Store",
+    "__version__",
     "init_project",
     "inspect_model",
     "load_project",

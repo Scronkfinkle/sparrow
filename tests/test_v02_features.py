@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 import torch
+from tiny import make_tiny_model
 from typer.testing import CliRunner
 
 import sparrow
@@ -32,7 +33,6 @@ from sparrow.stage1.axis import Axis, _fisher_lda_dir, auto_search_ranges, axis
 from sparrow.stage1.capture import capture
 from sparrow.stage1.solve import Stage1Params, solve
 from sparrow.store import Store
-from tiny import make_tiny_model
 
 
 def _tiny_adapter(tmp_path: Path, n_layers: int = 4, hidden: int = 32):

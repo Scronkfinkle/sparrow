@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -257,7 +256,7 @@ def test_hy41_streaming_load_and_adapter_end_to_end(tmp_path: Path):
         bos_token = "<bos>"
         pad_token_id = 0
         eos_token_id = 2
-        all_special_tokens = ["<pad>", "<eos>", "<bos>"]
+        all_special_tokens = ("<pad>", "<eos>", "<bos>")
 
     adapter = Hy41FlashAdapter(spec_gpu, m_fp8, _DummyTok())
     assert adapter.n_layers == 4

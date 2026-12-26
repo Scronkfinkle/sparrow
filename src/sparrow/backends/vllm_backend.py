@@ -213,7 +213,7 @@ class SubprocessVLLMBackend:
             if lora_dir is not None and self.spec.vllm_enable_lora:
                 cmd.append("--enable-lora")
 
-            proc = subprocess.run(cmd, env=self._worker_env(), capture_output=True, text=True)
+            proc = subprocess.run(cmd, check=False, env=self._worker_env(), capture_output=True, text=True)
             if proc.returncode != 0:
                 tail = (proc.stderr or proc.stdout or "").strip()[-1500:]
                 raise RuntimeError(f"vLLM worker exited with code {proc.returncode}:\n{tail}")

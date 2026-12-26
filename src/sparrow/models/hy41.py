@@ -29,7 +29,6 @@ import json
 import logging
 import os
 import re
-from pathlib import Path
 from typing import Any
 
 import torch
@@ -38,7 +37,6 @@ from safetensors import safe_open
 from torch import Tensor, nn
 
 from sparrow.config import ModelSpec
-from sparrow.models.base import WriterKey
 from sparrow.models.export import resolve_local
 from sparrow.models.generic import GenericAdapter
 
@@ -125,7 +123,7 @@ try:
     import triton.language as tl
 
     _HAS_TRITON = True
-except Exception:
+except (ImportError, OSError, RuntimeError):
     triton = None  # type: ignore[assignment]
     tl = None  # type: ignore[assignment]
     _HAS_TRITON = False
@@ -232,7 +230,7 @@ if _HAS_TRITON:
         rkh = tl.arange(0, HALF_GROUP)
         n_groups = K // (2 * HALF_GROUP)
 
-        for g in range(0, n_groups):
+        for g in range(n_groups):
             k_base = g * (2 * HALF_GROUP)
             rk_even = k_base + 2 * rkh
             rk_odd = rk_even + 1
@@ -613,7 +611,7 @@ def _hy41_chunked_eager_attention(
     value: Tensor,
     attention_mask: Tensor | None,
     scaling: float,
-    dropout: float | int = 0.0,
+    dropout: float = 0.0,
     **kwargs,
 ):
     """Bit-exact chunked-Q eager sink attention preventing O(B*H*S^2) fp32 OOM during long prefills."""

@@ -10,10 +10,13 @@ to auto-detect layer count, thinking tokens/prefixes, recommended sampling, and 
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ def _read_local_json(base: Path, filename: str) -> dict[str, Any] | None:
         return None
     try:
         return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError):
         return None
 
 
@@ -109,15 +112,14 @@ def _detect_from_metadata(
     if gen_dict:
         do_sample = gen_dict.get("do_sample")
         raw_temp = gen_dict.get("temperature")
-        if (do_sample is True or (do_sample is None and raw_temp is not None and float(raw_temp) > 0)):
-            if raw_temp is not None and float(raw_temp) > 0:
-                temperature = float(raw_temp)
-                if gen_dict.get("top_p") is not None:
-                    top_p = float(gen_dict["top_p"])
-                if gen_dict.get("top_k") is not None and int(gen_dict["top_k"]) > 0:
-                    top_k = int(gen_dict["top_k"])
-                if gen_dict.get("min_p") is not None and float(gen_dict["min_p"]) > 0:
-                    min_p = float(gen_dict["min_p"])
+        if raw_temp is not None and float(raw_temp) > 0 and (do_sample is True or do_sample is None):
+            temperature = float(raw_temp)
+            if gen_dict.get("top_p") is not None:
+                top_p = float(gen_dict["top_p"])
+            if gen_dict.get("top_k") is not None and int(gen_dict["top_k"]) > 0:
+                top_k = int(gen_dict["top_k"])
+            if gen_dict.get("min_p") is not None and float(gen_dict["min_p"]) > 0:
+                min_p = float(gen_dict["min_p"])
 
     local = Path(model_path).expanduser().is_dir()
     base_model = None if local else model_path
@@ -156,8 +158,8 @@ def inspect_model(model_path: str) -> ModelProfile:
 
         cfg = AutoConfig.from_pretrained(model_path)
         cfg_dict = cfg.to_dict() if hasattr(cfg, "to_dict") else {}
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError, RuntimeError) as exc:
+        log.debug("inspect_model: could not fetch AutoConfig for %s: %s", model_path, exc)
     try:
         from huggingface_hub import hf_hub_download
 
@@ -169,10 +171,10 @@ def inspect_model(model_path: str) -> ModelProfile:
                     gen_dict = loaded
                 else:
                     tok_dict = loaded
-            except Exception:
-                continue
-    except Exception:
-        pass
+            except (OSError, ValueError, RuntimeError) as exc:
+                log.debug("inspect_model: optional %s unavailable for %s: %s", fname, model_path, exc)
+    except (ImportError, OSError, RuntimeError) as exc:
+        log.debug("inspect_model: huggingface_hub metadata lookup skipped for %s: %s", model_path, exc)
     return _detect_from_metadata(model_path, cfg_dict, gen_dict, tok_dict)
 
 

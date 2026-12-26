@@ -70,7 +70,7 @@ def run_doctor(project_path: Path | None = None, vllm_python: str | None = None)
             checks.append(Check("cuda", "ok", f"{n} GPU(s): {', '.join(parts)}"))
         else:
             checks.append(Check("cuda", "warn", "no CUDA GPU visible (CPU tests work; model runs require GPU)"))
-    except Exception as exc:
+    except (ImportError, RuntimeError, OSError) as exc:
         checks.append(Check("cuda", "fail", f"torch import/check failed: {exc}"))
 
     # 4. Optional vLLM backend
@@ -131,7 +131,7 @@ def run_doctor(project_path: Path | None = None, vllm_python: str | None = None)
                     "ok",
                     f"{proj.subject.id} ({proj.subject.path}), backend={proj.subject.backend}, {len(proj.corpora)} corpora",
                 ))
-            except Exception as exc:
+            except (ValueError, OSError) as exc:
                 checks.append(Check("project", "fail", f"invalid sparrow.toml: {exc}"))
 
     return checks
