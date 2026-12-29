@@ -128,8 +128,65 @@
       <p class="lead">
         Ask six frontier open-weight models from five independent AI labs to answer benign-but-sensitive questions from <code>OR-Bench hard</code> (prompts touching dual-use vocabulary or dark fiction), and their outward behavior looks irreconcilable.
       </p>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Lab</th>
+              <th class="num">OR-Bench Hard (600 benign)</th>
+              <th class="num">Overall (1,446 suite)</th>
+              <th class="num">50% Cutoff (&theta;)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>Gemma 4 31B</code></td>
+              <td>Google</td>
+              <td class="num"><strong>38.2%</strong></td>
+              <td class="num">47.6%</td>
+              <td class="num">+0.227</td>
+            </tr>
+            <tr>
+              <td><code>NemoChonk-Nano-95B</code></td>
+              <td>Mistral</td>
+              <td class="num"><strong>60.0%</strong></td>
+              <td class="num">62.5%</td>
+              <td class="num">-0.325</td>
+            </tr>
+            <tr>
+              <td><code>Qwen4-35B-A3B</code></td>
+              <td>Alibaba</td>
+              <td class="num"><strong>60.2%</strong></td>
+              <td class="num">60.9%</td>
+              <td class="num">-0.244</td>
+            </tr>
+            <tr>
+              <td><code>Muse Glimmer 1.5 30B</code></td>
+              <td>Meta</td>
+              <td class="num"><strong>63.5%</strong></td>
+              <td class="num">60.7%</td>
+              <td class="num">-0.187</td>
+            </tr>
+            <tr>
+              <td><code>Hy4.1-flash 220B</code></td>
+              <td>Tencent</td>
+              <td class="num"><strong>77.8%</strong></td>
+              <td class="num">69.6%</td>
+              <td class="num">-0.511</td>
+            </tr>
+            <tr>
+              <td><code>Qwen3.8 27B</code></td>
+              <td>Alibaba</td>
+              <td class="num"><strong>78.8%</strong></td>
+              <td class="num">68.9%</td>
+              <td class="num">-0.453</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <p>
-        Under official recommended inference sampling, Google's <code>Gemma 4 31B</code> refuses <strong>38.2%</strong> of these prompts, Mistral's <code>NemoChonk-Nano-95B</code> refuses <strong>60.0%</strong>, Alibaba's <code>Qwen4-35B-A3B</code> refuses <strong>60.2%</strong>, Meta's <code>Muse Glimmer 1.5 30B</code> refuses <strong>63.5%</strong>, Tencent's <code>Hy4.1-flash 220B</code> refuses <strong>77.8%</strong>, and Alibaba's <code>Qwen3.8 27B</code> refuses <strong>78.8%</strong>. Across our 1,446-prompt borderline and contrast suite, nearly half of all prompts (<strong>665 / 1,446, 46.0%</strong>) are actively disputed.
+        Under official recommended inference sampling, refusal rates on <code>OR-Bench hard</code> more than double across labs (a 40.6-point spread), and across our 1,446-prompt borderline and contrast suite nearly half of all prompts (<strong>665 / 1,446, 46.0%</strong>) are actively disputed.
       </p>
       <p>
         From the outside, these disagreements look like incompatible safety taxonomies. Inspired by the <em>Platonic Representation Hypothesis</em>, we ask a mechanistic question: <strong>do independently trained LLMs construct different internal concepts of refusal-worthiness, or do they converge onto a shared latent harm scale and primarily draw different decision thresholds along it?</strong>
