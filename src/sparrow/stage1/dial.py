@@ -59,13 +59,32 @@ def solve_dial(adapter: ModelAdapter, ax: Axis, cap: Capture, params: DialParams
     if abs(gap) < 1e-12:
         raise ValueError(f"layer {T} has zero harm gap (mH == mG)")
     sig = (cap.P[T] - ax.mG[T]) / gap
-    target_proj = (sig > params.tau).float() * (params.delta * gap)
-    # With mG = 0, mH = 1, strength = 1, gate = 0, stage1.solve produces coeff = -target_proj = -delta * gap * 1[sig > tau].
-    dial_ax = Axis(dhat=ax.dhat, mG=torch.zeros_like(ax.mG), mH=torch.ones_like(ax.mH))
-    dial_cap = Capture(Z=cap.Z, A=cap.A, P={T: target_proj}, code=cap.code)
+    mask = (sig > params.tau).float()
+    if ax.write_dhat is not None and ax.write_mG is not None and ax.write_mH is not None:
+        w_gap = ax.write_mH[T] - ax.write_mG[T]
+        if w_gap.ndim == 1:  # per-stream [S] harm gaps
+            pw = mask[:, None] * (params.delta * w_gap[None, :])
+            dial_ax = Axis(
+                dhat=ax.dhat,
+                mG=torch.zeros_like(ax.mG),
+                mH=torch.ones_like(ax.mH),
+                write_dhat=ax.write_dhat,
+                write_mG=torch.zeros_like(ax.write_mG),
+                write_mH=torch.ones_like(ax.write_mH),
+            )
+            dial_cap = Capture(Z=cap.Z, A=cap.A, P={T: torch.zeros_like(cap.P[T])}, P_write={T: pw}, code=cap.code)
+        else:
+            pw_1d = mask * (params.delta * float(w_gap))
+            dial_ax = Axis(dhat=ax.write_dhat, mG=torch.zeros_like(ax.mG), mH=torch.ones_like(ax.mH))
+            dial_cap = Capture(Z=cap.Z, A=cap.A, P={T: pw_1d}, code=cap.code)
+    else:
+        target_proj = mask * (params.delta * gap)
+        # With mG = 0, mH = 1, strength = 1, gate = 0, stage1.solve produces coeff = -target_proj = -delta * gap * 1[sig > tau].
+        dial_ax = Axis(dhat=ax.dhat, mG=torch.zeros_like(ax.mG), mH=torch.ones_like(ax.mH))
+        dial_cap = Capture(Z=cap.Z, A=cap.A, P={T: target_proj}, code=cap.code)
     s1_params = Stage1Params(target_layer=T, writer_span=params.writer_span, strength=1.0, gate=0.0,
                              harmless_weight=params.harmless_weight)
-    return solve(adapter, dial_ax, dial_cap, s1_params, spec, device)
+    return solve(adapter, dial_ax, dial_cap, s1_params, spec, device, clamp_decoupled_excess=False)
 
 
 @torch.no_grad()

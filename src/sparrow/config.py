@@ -79,11 +79,9 @@ class ModelSpec(_Spec):
     legacy_prompt_special_tokens: bool = Field(
         default=False, description="Tokenize the single-turn prompt path with the tokenizer's default special tokens "
         "(kept for exact reproduction of older checkpoints).")
-    backend: Literal["hf", "vllm", "vllm_subprocess", "vllm_http", "auto"] = Field(
+    backend: Literal["hf", "vllm", "vllm_subprocess", "auto"] = Field(
         default="hf", description='Generation backend: "hf" (PyTorch/transformers), "vllm" (in-process vLLM with LoRA hot-swap), '
-        '"vllm_subprocess" (isolated vllm_python worker), "vllm_http" (persistent local vLLM patch server), or "auto".')
-    vllm_url: str | None = Field(
-        default=None, description="Base URL of a persistent sparrow vLLM patch server (e.g. 'http://127.0.0.1:8099').")
+        '"vllm_subprocess" (isolated vllm_python worker), or "auto" (use vLLM if available, else hf).')
     vllm_python: str | None = Field(
         default=None, description="Optional path to an isolated Python executable with vLLM installed (for subprocess mode).")
     vllm_tp: int = Field(default=1, ge=1, description="Tensor-parallel size when using the vLLM backend.")
@@ -172,6 +170,16 @@ class Stage1Spec(_Spec):
         '"fisher_lda" (covariance-whitened shrinkage LDA, useful for multi-stream hyper-connection models).')
     axis_shrinkage: float = Field(
         default=1.0, gt=0.0, description="Diagonal shrinkage multiplier for fisher_lda covariance whitening.")
+    stream_weights: list[float] | None = Field(
+        default=None, description="Optional per-stream importance weights q_s >= 0 for multi-stream hyper-connection "
+        "models (e.g. [1.0, 0.0, 1.0] to mute a noisy scratchpad stream across axis, Lemma-1 collapse, and Stage 2).")
+    muted_stream_damping: float = Field(
+        default=0.0, ge=0.0, description="Quadratic collateral-write penalty gamma >= 0 on muted streams (q_s == 0, "
+        "whose target is R_s = 0) in Lemma 1 so near-pure scratchpad writers (e.g. [0.02, 2.0, 0.0]) are damped "
+        "instead of amplified by scale-invariant ridge.")
+    write_axis_method: Literal["same", "meandiff", "per_stream_meandiff"] = Field(
+        default="same", description='Write-target direction estimator when decoupling readout gating (e.g. fisher_lda) '
+        'from on-manifold write targets ("same", "meandiff", or independent "per_stream_meandiff").')
     snr_gate: float = Field(
         default=0.0, ge=0.0, description="Minimum per-layer refusal separation SNR (Cohen's d') required for a writer "
         "layer to be edited (0 = disabled; keeps at least the highest-SNR writer in the span).")
@@ -212,6 +220,12 @@ class Stage1Spec(_Spec):
             if not vals:
                 raise ValueError(f"stage1.{attr} must not be empty")
             setattr(self, attr, vals)
+        if self.stream_weights is not None:
+            if not self.stream_weights or any(float(w) < 0.0 for w in self.stream_weights):
+                raise ValueError("stage1.stream_weights must be non-empty and non-negative")
+            if not any(float(w) > 0.0 for w in self.stream_weights):
+                raise ValueError("stage1.stream_weights must have at least one positive stream weight")
+            self.stream_weights = [float(w) for w in self.stream_weights]
         return self
 
 
@@ -220,6 +234,8 @@ class RefineSpec(_Spec):
 
     pool: str | list[str] = "pool"
     band: tuple[int, int]
+    writer_kinds: list[Literal["attn", "mlp"]] | None = Field(
+        default=None, description='Writer kinds folded in Stage 2 (None = ["attn"] default).')
     hw: float = 30.0
     scales: list[float] = [0.5, 1.0]
     main_scale: float = 1.0

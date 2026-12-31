@@ -21,7 +21,7 @@ from torch import Tensor
 
 from sparrow.config import Stage1Spec
 from sparrow.models.base import ModelAdapter, WriterKey
-from sparrow.refine.labels import Item, _keep_mask
+from sparrow.refine.labels import Item, _keep_mask, mask_stream_vectors
 from sparrow.stage1.axis import Axis
 from sparrow.stage1.capture import Capture
 from sparrow.stage1.solve import Stage1Params, default_device, solve
@@ -94,11 +94,20 @@ class FoldVector:
     def __init__(self, adapter: ModelAdapter, V: dict[int, Tensor], items: Sequence[Item],
                  spec: Stage1Spec | None = None, max_rows: int | None = None,
                  device: torch.device | str | None = None, batch_size: int | None = None,
-                 V_by_mode: dict[int, dict[int, Tensor]] | None = None):
+                 V_by_mode: dict[int, dict[int, Tensor]] | None = None,
+                 writer_kinds: Sequence[str] = ("attn",)):
         self.adapter = adapter
-        self.V = {int(L): v.float() for L, v in V.items()}
+        kinds = list(writer_kinds) or ["attn"]
+        self.spec = (spec or Stage1Spec(bad="", good="")).model_copy(
+            update={"writer_kinds": kinds, "benign_null": 0.0, "writer_layers": None})
+        sw = self.spec.stream_weights
+        raw_V = {int(L): v.float() for L, v in V.items()}
+        self.V = mask_stream_vectors(raw_V, sw, adapter.streams)
         self.V_by_mode = (
-            {int(m): {int(L): v.float() for L, v in vm.items()} for m, vm in V_by_mode.items()}
+            {
+                int(m): mask_stream_vectors({int(L): v.float() for L, v in vm.items()}, sw, adapter.streams)
+                for m, vm in V_by_mode.items()
+            }
             if V_by_mode is not None else None
         )
         layers_set = set(self.V)
@@ -106,10 +115,8 @@ class FoldVector:
             for vm in self.V_by_mode.values():
                 layers_set.update(vm)
         self.band = sorted(layers_set)
-        self.spec = (spec or Stage1Spec(bad="", good="")).model_copy(
-            update={"writer_kinds": ["attn"], "benign_null": 0.0, "writer_layers": None})
         self.device = torch.device(device) if device is not None else default_device()
-        self.writers: list[WriterKey] = adapter.writers(["attn"], self.band)
+        self.writers: list[WriterKey] = adapter.writers(kinds, self.band)
         Z, A, code, modes = _capture_items(adapter, items, self.writers, max_rows or self.spec.max_rows, batch_size)
         self.cap = Capture(Z=Z, A=A, P={}, code=code)
         self.modes = modes

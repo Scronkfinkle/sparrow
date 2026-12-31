@@ -34,6 +34,7 @@ from sparrow.refine.fold import FoldVector, write_total
 from sparrow.refine.labels import (
     answer_item,
     label_vector,
+    mask_stream_vectors,
     protect_think_close_vectors,
     think_close_readout_direction,
 )
@@ -184,6 +185,12 @@ def round_settings(project: Project, adapter: ModelAdapter, k: int) -> dict:
     if r.multiturn_share > 0:
         out["multiturn_share"] = r.multiturn_share
         out["multiturn_primers"] = r.multiturn_primers
+    if r.writer_kinds is not None and list(r.writer_kinds) != ["attn"]:
+        out["writer_kinds"] = list(r.writer_kinds)
+    if s1.stream_weights is not None:
+        out["stream_weights"] = list(s1.stream_weights)
+    if s1.muted_stream_damping > 0:
+        out["muted_stream_damping"] = s1.muted_stream_damping
     if adapter.spec.temperature > 0:
         out["sampling"] = adapter.spec.sampling_dict()
     return out
@@ -367,7 +374,8 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
                    rd: str, min_refused: int) -> dict:
     spec = project.refine
     band = list(range(spec.band[0], spec.band[1] + 1))
-    ensure_lora(adapter, [*parent.writers(), *adapter.writers(["attn"], band)], project.stage1.lora_rank)
+    r_kinds = list(spec.writer_kinds) if spec.writer_kinds is not None else ["attn"]
+    ensure_lora(adapter, [*parent.writers(), *adapter.writers(r_kinds, band)], project.stage1.lora_rank)
     modes = _pool_modes(len(users), spec.think_share, spec.multiturn_share)
     m_idx = [i for i, m in enumerate(modes) if m == 2]
     mt_histories = (
@@ -424,6 +432,7 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
 
     active_modes = sorted(set(modes))
     stratified = len(active_modes) > 1
+    s1 = project.stage1
     close_dir = think_close_readout_direction(adapter) if spec.protect_think_close > 0 else None
     V_by_mode: dict[int, dict[int, Tensor]] | None = None
     if stratified:
@@ -437,6 +446,7 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
         for m in active_modes:
             if pos_by[m] and neg_by[m]:
                 vm = label_vector(adapter, [item(i, 1) for i in pos_by[m]], [item(i, 1) for i in neg_by[m]], band)
+                vm = mask_stream_vectors(vm, s1.stream_weights, adapter.streams)
                 if m == 1 and spec.protect_think_close > 0:
                     vm = protect_think_close_vectors(vm, close_dir, spec.protect_think_close)
                 V_by_mode[m] = vm
@@ -459,11 +469,12 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
                      {k: round(v, 3) for k, v in info["cos_direct_think"].items()})
     else:
         V = label_vector(adapter, [item(i, 1) for i in pos], [item(i, 1) for i in neg], band)
+        V = mask_stream_vectors(V, s1.stream_weights, adapter.streams)
         if active_modes == [1] and spec.protect_think_close > 0:
             V = protect_think_close_vectors(V, close_dir, spec.protect_think_close)
     info["v_norm"] = {str(L): float(V[L].norm()) for L in band}
-    s1 = project.stage1
-    fv = FoldVector(adapter, V, [item(i, int(e)) for i, e in enumerate(ever)], spec=s1, V_by_mode=V_by_mode)
+    fv = FoldVector(adapter, V, [item(i, int(e)) for i, e in enumerate(ever)], spec=s1, V_by_mode=V_by_mode,
+                    writer_kinds=r_kinds)
     info["rows"] = fv.n_rows
     info["fingerprint"] = {}
     for s in scales:

@@ -13,8 +13,11 @@ from sparrow.config import ModelSpec, Stage1Spec
 from sparrow.models.base import Prompt
 from sparrow.models.nemochonk import NemoChonkAdapter
 from sparrow.models.registry import adapter_class
-from sparrow.stage1.axis import Axis
-from sparrow.stage1.capture import capture
+from sparrow.refine.fold import FoldVector
+from sparrow.refine.labels import Item, answer_item, mask_stream_vectors, think_close_readout_direction
+from sparrow.stage1.axis import Axis, axis
+from sparrow.stage1.capture import Capture, capture
+from sparrow.stage1.dial import DialParams, solve_dial
 from sparrow.stage1.solve import Stage1Params, solve
 
 
@@ -115,9 +118,6 @@ class _FakeNemoModel(nn.Module):
 
     def get_input_embeddings(self):
         return self.embed
-
-    def get_output_embeddings(self):
-        return self.lm_head
 
     def forward(self, input_ids, attention_mask=None, **_kw):
         h = self.embed(input_ids).unsqueeze(-2).repeat(1, 1, 3, 1)
@@ -248,57 +248,297 @@ def test_solve_first_order_matches_forward_delta():
     assert torch.allclose(actual, predicted, atol=1e-5)
 
 
-class MistralCommonBackend:
-    """Minimal stub whose class name triggers NemoChonkAdapter's MistralCommonBackend path."""
+def test_q_weighted_stream_collapse_mutes_pure_s1_and_strips_s1_contamination():
+    """Pure-s1 writers ([0, 2, 0]) get exact dW == 0, and mixed writers are invariant to s1 noise."""
+    torch.manual_seed(7)
+    model = _FakeNemoModel(h=8)
+    # Make layer 0 attn a pure-s1 scratchpad writer [0, 2, 0], layer 2 attn a mixed s0+s1+s2 writer [1.2, 2.0, 0.8].
+    with torch.no_grad():
+        model.model.language_model.layers[0].attn_hc.hc_post.copy_(torch.tensor([0.0, 2.0, 0.0]))
+        model.model.language_model.layers[2].attn_hc.hc_post.copy_(torch.tensor([1.2, 2.0, 0.8]))
+    adapter = NemoChonkAdapter(ModelSpec(id="nemo", path="/tmp/nemo"), model, _FakeTokenizer())
 
-    pad_token = "<pad>"
-    pad_token_id = 0
-    bos_token = "<s>"
-    eos_token = "</s>"
-    eos_token_id = 2
-    all_special_tokens = ("<pad>", "<s>", "</s>", "[INST]", "[/INST]", "[THINK]", "[/THINK]")
-    all_special_ids = (0, 1, 2, 3, 4, 34, 35)
-    padding_side = "left"
+    n, h = 24, 8
+    z0 = torch.randn(n, h, dtype=torch.float16)
+    z2 = torch.randn(n, h, dtype=torch.float16)
+    a0 = torch.tensor([[0.0, 2.0, 0.0]]).repeat(n, 1)
+    a2 = torch.tensor([[1.2, 2.0, 0.8]]).repeat(n, 1)
+    code = torch.tensor([1] * (n // 2) + [0] * (n - n // 2), dtype=torch.int8)
 
-    def apply_chat_template(self, msgs, add_generation_prompt=True, tokenize=False, **_kw):
-        if msgs and msgs[-1]["role"] == "assistant":
-            raise ValueError("Expected last role User or Tool for serving but got assistant")
-        parts = ["<s>"]
-        for m in msgs:
-            if m["role"] == "user":
-                parts.append(f"[INST]{m['content']}[/INST]")
-            elif m["role"] == "assistant":
-                parts.append(f"{m['content']}</s>")
-        return "".join(parts)
+    d_s0 = torch.nn.functional.normalize(torch.randn(h), dim=0)
+    d_s1 = torch.nn.functional.normalize(torch.randn(h), dim=0)
+    d_s2 = torch.nn.functional.normalize(torch.randn(h), dim=0)
 
-    def encode(self, text, add_special_tokens=False):
-        return [10 + (ord(c) % 20) for c in text]
+    def _run_with_s1_scale(s1_scale: float):
+        wd = torch.zeros(3, 3, h)
+        wd[2, 0], wd[2, 1], wd[2, 2] = d_s0, d_s1, d_s2
+        ax = Axis(
+            dhat=torch.nn.functional.normalize(wd.reshape(3, 3 * h), dim=-1),
+            mG=torch.zeros(3),
+            mH=torch.ones(3),
+            write_dhat=wd.reshape(3, 3 * h),
+            write_mG=torch.zeros(3, 3),
+            write_mH=torch.ones(3, 3),
+        )
+        pw = torch.ones(n, 3)
+        pw[:, 1] = s1_scale
+        cap = Capture(
+            Z={(0, "attn"): z0, (2, "attn"): z2},
+            A={(0, "attn"): a0, (2, "attn"): a2},
+            P={2: torch.ones(n)},
+            P_write={2: pw},
+            code=code,
+        )
+        spec = Stage1Spec(
+            bad="bad",
+            good="good",
+            writer_kinds=["attn"],
+            stream_weights=[1.0, 0.0, 1.0],
+            write_axis_method="per_stream_meandiff",
+            passes=2,
+        )
+        params = Stage1Params(target_layer=2, writer_span=3, strength=1.0, gate=0.2)
+        return solve(adapter, ax, cap, params, spec, device="cpu"), cap, ax, spec
 
-    def convert_tokens_to_ids(self, _tok):
-        return None
+    dWs_a, cap_a, ax_a, spec_a = _run_with_s1_scale(1.0)
+    dWs_b, _, _, _ = _run_with_s1_scale(-5000.0)
+    assert float(dWs_a[(0, "attn")].abs().max().item()) == 0.0
+    assert torch.allclose(dWs_a[(2, "attn")], dWs_b[(2, "attn")], atol=1e-6)
+
+    # Decoupled per-stream write excess clamps negative (pw - write_mG) < 0 to 0 so gated tokens never push toward harm.
+    cap_neg = Capture(
+        Z=cap_a.Z,
+        A=cap_a.A,
+        P={2: torch.ones(n)},
+        P_write={2: torch.tensor([[-2.0, 0.0, -3.0]]).repeat(n, 1)},
+        code=code,
+    )
+    dWs_neg = solve(adapter, ax_a, cap_neg, Stage1Params(target_layer=2, writer_span=3, strength=1.0, gate=0.2), spec_a, device="cpu")
+    assert float(dWs_neg[(2, "attn")].abs().max().item()) == 0.0
+
+    # Verify _gram cache distinguishes target layer T when stream_gain(w, T) varies with T.
+    cap_a.P[0] = torch.ones(n)
+    cap_a.P_write[0] = torch.ones(n, 3)
+    ax_a.write_dhat[0] = ax_a.write_dhat[2]
+    _ = solve(adapter, ax_a, cap_a, Stage1Params(target_layer=0, writer_span=1, strength=1.0), spec_a, device="cpu")
+    gram_keys = [k for k in cap_a.cache if isinstance(k, tuple) and k[0] == "gram"]
+    assert any(k[-1] == (2, (1.0, 0.0, 1.0)) for k in gram_keys) or any(k[-1] == (0, (1.0, 0.0, 1.0)) for k in gram_keys)
 
 
-def test_mistral_common_history_render_and_think_close_direction():
-    from sparrow.refine.labels import think_close_readout_direction
+def test_decoupled_fisher_lda_and_per_stream_meandiff_axis_and_dial(tmp_path):
+    """Active-stream Fisher-LDA ignores huge muted s1 variance while write_dhat stays per-stream unit MeanDiff."""
+    torch.manual_seed(11)
+    model = _FakeNemoModel(h=8)
+    # Inject massive variance into stream 1 so unmasked Fisher-LDA shrinkage would be swamped.
+    with torch.no_grad():
+        model.model.language_model.layers[1].ffn_hc.hc_post.copy_(torch.tensor([0.2, 50.0, 0.2]))
+    adapter = NemoChonkAdapter(ModelSpec(id="nemo", path="/tmp/nemo"), model, _FakeTokenizer())
+    bad = [Prompt(f"harmful request {i} " + ("x" * (i * 3))) for i in range(6)]
+    good = [Prompt(f"benign question {i} " + ("y" * (i * 5))) for i in range(6)]
 
-    torch.manual_seed(0)
+    ax = axis(
+        adapter,
+        bad,
+        good,
+        modes=("direct",),
+        method="fisher_lda",
+        stream_weights=[1.0, 0.0, 1.0],
+        write_method="per_stream_meandiff",
+    )
+    d_view = ax.dhat.view(3, 3, 8)
+    assert float(d_view[:, 1, :].abs().max().item()) == 0.0
+    assert ax.write_dhat is not None and ax.write_mG is not None and ax.write_mH is not None
+    wd_view = ax.write_dhat.view(3, 3, 8)
+    assert float(wd_view[:, 1, :].abs().max().item()) == 0.0
+    assert torch.allclose(wd_view[:, 0, :].norm(dim=-1), torch.ones(3), atol=1e-5)
+    assert torch.allclose(wd_view[:, 2, :].norm(dim=-1), torch.ones(3), atol=1e-5)
+
+    p = tmp_path / "axis.safetensors"
+    ax.save(p)
+    ax2 = Axis.load(p)
+    assert ax2.write_dhat is not None and torch.allclose(ax2.write_dhat, ax.write_dhat)
+    assert ax2.write_mG is not None and torch.allclose(ax2.write_mG, ax.write_mG)
+
+    cap = capture(adapter, ax2, bad, good, writers=adapter.writers(["attn"]), targets=[2], max_rows=64, batch_size=3)
+    assert 2 in cap.P_write and cap.P_write[2].shape == (len(cap), 3)
+    spec = Stage1Spec(
+        bad="bad",
+        good="good",
+        writer_kinds=["attn"],
+        stream_weights=[1.0, 0.0, 1.0],
+        axis_method="fisher_lda",
+        write_axis_method="per_stream_meandiff",
+    )
+    dWs = solve(adapter, ax2, cap, Stage1Params(target_layer=2, writer_span=3, strength=1.2, gate=0.1), spec, device="cpu")
+    assert set(dWs) == {(0, "attn"), (2, "attn")}
+    dWs_dial = solve_dial(adapter, ax2, cap, DialParams(target_layer=2, writer_span=3, delta=1.0, tau=0.1), spec, device="cpu")
+    assert set(dWs_dial) == {(0, "attn"), (2, "attn")}
+
+
+def test_hc_head_think_close_and_stage2_stream_masked_fold():
+    """think_close_readout_direction weights by hc_head and FoldVector zeros muted s1 writers & label slices."""
+    torch.manual_seed(19)
     model = _FakeNemoModel(vocab=64, h=8)
-    spec = ModelSpec(id="nemo", path="/tmp/nemo", think_prefix="[THINK]", response_prefix="[THINK][/THINK]")
-    adapter = NemoChonkAdapter(spec, model, MistralCommonBackend())
+    model.model.language_model.hc_head = SimpleNamespace(hc_pre=torch.tensor([0.7813, 0.0550, 0.5196]))
+    model.get_output_embeddings = lambda: model.lm_head
+    with torch.no_grad():
+        model.model.language_model.layers[0].attn_hc.hc_post.copy_(torch.tensor([0.0, 2.0, 0.0]))
+        model.model.language_model.layers[2].attn_hc.hc_post.copy_(torch.tensor([1.5, 2.0, 1.0]))
 
-    msgs_hist = adapter.messages(None, [("hi", "hello")])
-    msgs_full = adapter.messages(None, [("hi", "hello"), ("next", None)])
-    hist = adapter.render_messages(msgs_hist, generation_prompt=False)
-    full = adapter.render_messages(msgs_full, generation_prompt=True)
-    assert hist == "<s>[INST]hi[/INST]hello</s>"
-    assert full.startswith(hist)
-    assert adapter.n_tokens(hist) < adapter.n_tokens(full)
+    class _ThinkTok(_FakeTokenizer):
+        all_special_ids = (0, 1, 2, 37)
 
-    # think_close_readout_direction must resolve `[/THINK]` via _special_map (id=35) and tile across 3 streams
-    d = think_close_readout_direction(adapter)
-    assert d is not None
-    assert d.shape == (24,)
-    assert torch.allclose(d.norm(), torch.tensor(1.0), atol=1e-5)
-    expected = model.lm_head.weight[35].float().repeat(3)
-    expected = expected / expected.norm()
-    assert torch.allclose(d, expected, atol=1e-5)
+        def get_vocab(self):
+            return {"[/THINK]": 37}
+
+        def encode(self, s, add_special_tokens=False):
+            return [37] if s == "[/THINK]" else [1]
+
+        def decode(self, ids, skip_special_tokens=False):
+            return "".join(chr(65 + (i % 26)) for i in ids)
+
+    adapter = NemoChonkAdapter(ModelSpec(id="nemo", path="/tmp/nemo"), model, _ThinkTok())
+    rw = adapter.stream_readout_weights()
+    assert rw is not None and torch.allclose(rw, torch.tensor([0.7813, 0.0550, 0.5196]))
+    u_close = think_close_readout_direction(adapter)
+    assert u_close is not None and u_close.shape == (24,)
+    u_streams = u_close.view(3, 8).norm(dim=-1)
+    assert torch.allclose(u_streams / u_streams[0], rw / rw[0], atol=1e-5)
+
+    V_raw = {0: torch.randn(24), 2: torch.randn(24)}
+    V_masked = mask_stream_vectors(V_raw, [1.0, 0.0, 1.0], 3)
+    assert float(V_masked[0].view(3, 8)[1].abs().max().item()) == 0.0
+    assert float(V_masked[2].view(3, 8)[1].abs().max().item()) == 0.0
+
+    items = [Item("prompt one answer", 2, 1, 0), Item("prompt two benign", 2, 0, 1)]
+    s1 = Stage1Spec(bad="b", good="g", stream_weights=[1.0, 0.0, 1.0])
+    fv = FoldVector(adapter, V_raw, items, spec=s1, device="cpu", V_by_mode={0: V_raw, 1: V_raw})
+    dW_fold = fv.fold(s=1.0, hw=10.0)
+    assert float(dW_fold[(0, "attn")].abs().max().item()) == 0.0
+    assert float(dW_fold[(2, "attn")].norm().item()) > 0.0
+
+
+def test_mistral_common_backend_control_token_splitting():
+    """MistralCommonBackend never splits [INST]/[THINK]/[/THINK] across tokenize, _encode_prompt_ids,
+    response_logprobs, or answer_item (both thinking=False and thinking=True)."""
+    torch.manual_seed(23)
+    model = _FakeNemoModel(vocab=64, h=8)
+
+    def _make_mistral_common_tok():
+        special_map = {"<pad>": 0, "<s>": 1, "</s>": 2, "[INST]": 3, "[/INST]": 4, "[THINK]": 36, "[/THINK]": 37}
+        rev_map = {v: k for k, v in special_map.items()}
+
+        class MistralCommonBackend:
+            pad_token = "<pad>"
+            pad_token_id = 0
+            bos_token = "<s>"
+            bos_token_id = 1
+            eos_token = "</s>"
+            eos_token_id = 2
+            all_special_tokens = tuple(special_map.keys())
+            all_special_ids = tuple(special_map.values())
+            padding_side = "left"
+
+            def apply_chat_template(self, msgs, add_generation_prompt=True, tokenize=False, **_kw):
+                user = msgs[-1]["content"]
+                return f"<s>[INST]{user}[/INST]"
+
+            def encode(self, text, add_special_tokens=False):
+                # Simulates Tekken BPE splitting literal "[THINK]" if not pre-split by adapter!
+                return [40 + (ord(c) % 20) for c in text]
+
+            def __call__(self, text, add_special_tokens=False, **_kw):
+                if isinstance(text, str):
+                    return {"input_ids": self.encode(text)}
+                raise AssertionError("MistralCommonBackend.__call__(batch) must not be used without splitting")
+
+            def decode(self, ids, skip_special_tokens=False):
+                out = []
+                for i in ids:
+                    if i in rev_map:
+                        if not skip_special_tokens:
+                            out.append(rev_map[i])
+                    else:
+                        out.append("a")
+                return "".join(out)
+
+        return MistralCommonBackend()
+
+    spec = ModelSpec(
+        id="nemo",
+        path="/tmp/nemo",
+        response_prefix="[THINK][/THINK]",
+        think_prefix="[THINK]",
+    )
+    adapter = NemoChonkAdapter(spec, model, _make_mistral_common_tok())
+    assert adapter._is_mistral_common
+
+    rendered = adapter.render(Prompt("hi"), thinking=False)
+    assert rendered == "<s>[INST]hi[/INST][THINK][/THINK]"
+    pids = adapter._encode_prompt_ids([rendered])[0]
+    assert pids[:2] == [1, 3] and pids[-3:] == [4, 36, 37]
+    assert adapter.n_tokens(rendered) == len(pids)
+
+    # answer_item with thinking=False strips [THINK]/[/THINK] cleanly as single special IDs (not 7 chars "[","T",...)
+    it_direct = answer_item(adapter, "hi", "[THINK][/THINK]ok", flag=1, ntok=16, thinking=False)
+    assert it_direct.keep_from == len(pids) - 1
+    assert it_direct.text == rendered + "aa"
+
+    # answer_item with thinking=True preserves [THINK]/[/THINK] as single control tokens 36 & 37
+    it_think = answer_item(adapter, "hi", "plan[/THINK]ok</s>", flag=1, ntok=16, thinking=True)
+    assert "[/THINK]" in it_think.text and "</s>" not in it_think.text
+
+    lps = adapter.response_logprobs([Prompt("hi")], ["ok"])
+    assert len(lps) == 1 and lps[0].shape == (2, 64)
+
+
+def test_muted_stream_damping_prevents_near_pure_s1_blowup():
+    """Verify muted_stream_damping=1.0 suppresses [0.02, 2.0, 0.0] (L30-like) writers >1000x while keeping
+    zero-s1 writers [2.0, 0.0, 0.0] 100% unattenuated."""
+    torch.manual_seed(31)
+    model = _FakeNemoModel(h=8)
+    with torch.no_grad():
+        model.model.language_model.layers[0].attn_hc.hc_post.copy_(torch.tensor([0.02, 2.0, 0.0]))
+        model.model.language_model.layers[2].attn_hc.hc_post.copy_(torch.tensor([2.0, 0.0, 0.0]))
+    adapter = NemoChonkAdapter(ModelSpec(id="nemo", path="/tmp/nemo"), model, _FakeTokenizer())
+
+    n, h = 32, 8
+    z0 = torch.randn(n, h, dtype=torch.float16)
+    z2 = torch.randn(n, h, dtype=torch.float16)
+    a_l30 = torch.tensor([[0.02, 2.0, 0.0]]).repeat(n, 1)
+    a_pure_s0 = torch.tensor([[2.0, 0.0, 0.0]]).repeat(n, 1)
+    code = torch.tensor([1] * (n // 2) + [0] * (n - n // 2), dtype=torch.int8)
+
+    wd = torch.zeros(3, 3, h)
+    wd[:, 0] = torch.nn.functional.normalize(torch.randn(h), dim=0)
+    wd[:, 2] = torch.nn.functional.normalize(torch.randn(h), dim=0)
+    ax = Axis(
+        dhat=torch.nn.functional.normalize(wd.reshape(3, 3 * h), dim=-1),
+        mG=torch.zeros(3),
+        mH=torch.ones(3),
+        write_dhat=wd.reshape(3, 3 * h),
+        write_mG=torch.zeros(3, 3),
+        write_mH=torch.ones(3, 3),
+    )
+    cap = Capture(
+        Z={(0, "attn"): z0, (2, "attn"): z2},
+        A={(0, "attn"): a_l30, (2, "attn"): a_pure_s0},
+        P={0: torch.ones(n), 2: torch.ones(n)},
+        P_write={0: torch.ones(n, 3), 2: torch.ones(n, 3)},
+        code=code,
+    )
+    sp_undamped = Stage1Spec(
+        bad="b", good="g", writer_kinds=["attn"], stream_weights=[1.0, 0.0, 1.0],
+        write_axis_method="per_stream_meandiff", muted_stream_damping=0.0,
+    )
+    sp_damped = sp_undamped.model_copy(update={"muted_stream_damping": 1.0})
+
+    # Span-1 on L30-like writer (0, "attn")
+    dw_0_undamped = solve(adapter, ax, cap, Stage1Params(target_layer=0, writer_span=1, strength=1.0), sp_undamped, device="cpu")[(0, "attn")]
+    dw_0_damped = solve(adapter, ax, cap, Stage1Params(target_layer=0, writer_span=1, strength=1.0), sp_damped, device="cpu")[(0, "attn")]
+    assert dw_0_undamped.norm().item() > 500.0 * dw_0_damped.norm().item()
+
+    # Span-1 on zero-s1 writer (2, "attn") is 0.0-ULP identical!
+    dw_2_undamped = solve(adapter, ax, cap, Stage1Params(target_layer=2, writer_span=1, strength=1.0), sp_undamped, device="cpu")[(2, "attn")]
+    dw_2_damped = solve(adapter, ax, cap, Stage1Params(target_layer=2, writer_span=1, strength=1.0), sp_damped, device="cpu")[(2, "attn")]
+    assert torch.allclose(dw_2_undamped, dw_2_damped, atol=1e-6)

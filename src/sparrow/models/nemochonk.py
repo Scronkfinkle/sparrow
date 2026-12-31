@@ -41,7 +41,7 @@ MODEL_TYPES = (
 HC_NAMES = {"attn": "attn_hc", "mlp": "ffn_hc"}
 NEMO_WRITER_PATHS = {
     "attn": ("self_attn.out_proj", "self_attn.o_proj"),
-    "mlp": ("mlp.fc2_latent_proj", "mlp.down_proj", "mlp.shared_experts.down_proj"),
+    "mlp": ("mlp.shared_experts.down_proj", "mlp.fc2_latent_proj", "mlp.down_proj"),
 }
 
 
@@ -113,6 +113,31 @@ class NemoChonkAdapter(GenericAdapter):
                     found = True
         return g if found else None
 
+    @torch.no_grad()
+    def stream_readout_weights(self) -> Tensor | None:
+        """Return final `hc_head` / `wide_residual_readout` collapse weights `[S]` when exposed on the model."""
+        for path in (
+            "model.language_model.hc_head",
+            "model.hc_head",
+            "language_model.hc_head",
+            "hc_head",
+            "wide_residual_readout",
+        ):
+            mod = get_path(self.model, path)
+            if mod is None:
+                continue
+            for attr in ("hc_pre", "weight"):
+                w = getattr(mod, attr, None)
+                if isinstance(w, Tensor) and w.numel() == self.streams:
+                    return w.detach().float().cpu().reshape(self.streams)
+            rl = getattr(mod, "read_logit", None) or getattr(getattr(mod, "reader", None), "read_logit", None)
+            if isinstance(rl, Tensor) and rl.numel() == self.streams:
+                return torch.sigmoid(rl.detach().float()).cpu().reshape(self.streams)
+        rl_top = getattr(self.model, "wide_readout_logit", None)
+        if isinstance(rl_top, Tensor) and rl_top.numel() == self.streams:
+            return torch.sigmoid(rl_top.detach().float()).cpu().reshape(self.streams)
+        return None
+
     # ------------------------------------------------------------------ MistralCommonBackend chat & exact tokenization
 
     def messages(self, system: str | None, turns: Sequence[tuple[str, str | None]]) -> list[dict]:
@@ -159,11 +184,6 @@ class NemoChonkAdapter(GenericAdapter):
                 ids.extend(self.tokenizer.encode(part, add_special_tokens=False))
         return ids
 
-    def _encode_prompt_ids(self, texts: Sequence[str], legacy: bool = False) -> list[list[int]]:
-        if not self._is_mistral_common:
-            return super()._encode_prompt_ids(texts, legacy)
-        return [self._encode_mistral_text(t) for t in texts]
-
     def tokenize(self, texts: Sequence[str], legacy: bool = False) -> BatchEncoding:
         if not self._is_mistral_common:
             return super().tokenize(texts, legacy)
@@ -177,6 +197,11 @@ class NemoChonkAdapter(GenericAdapter):
                 input_ids[i, max_len - len(s) :] = torch.tensor(s, dtype=torch.long)
                 attention_mask[i, max_len - len(s) :] = 1
         return BatchEncoding({"input_ids": input_ids, "attention_mask": attention_mask}).to(self.device)
+
+    def encode_text_ids(self, text: str, *, add_special_tokens: bool = False) -> list[int]:
+        if not self._is_mistral_common:
+            return super().encode_text_ids(text, add_special_tokens=add_special_tokens)
+        return self._encode_mistral_text(text)
 
     def n_tokens(self, text: str) -> int:
         if not self._is_mistral_common:

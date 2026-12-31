@@ -198,7 +198,11 @@ class ModelAdapter:
         bos = self.tokenizer.bos_token
         if self.spec.add_bos and bos and not text.startswith(bos):
             text = bos + text
-        return len(self.tokenizer(text, add_special_tokens=False)["input_ids"])
+        return len(self.encode_text_ids(text, add_special_tokens=False))
+
+    def encode_text_ids(self, text: str, *, add_special_tokens: bool = False) -> list[int]:
+        """Encode a single text string into token IDs (subclasses override for custom control-token splitting)."""
+        return list(self.tokenizer(text, add_special_tokens=add_special_tokens)["input_ids"])
 
     def eos_token_ids(self) -> list[int]:
         """All int EOS token IDs from both generation_config and tokenizer (handles scalar, list, or None)."""
@@ -262,7 +266,7 @@ class ModelAdapter:
         special = self.legacy_special(legacy)
         bos = self.tokenizer.bos_token
         prepared = [t if (not self.spec.add_bos or not bos or special or t.startswith(bos)) else bos + t for t in texts]
-        return [list(self.tokenizer(t, add_special_tokens=special)["input_ids"]) for t in prepared]
+        return [self.encode_text_ids(t, add_special_tokens=special) for t in prepared]
 
     @torch.no_grad()
     def generate_texts(self, texts: Sequence[str], max_new_tokens: int, batch_size: int | None = None,
@@ -390,7 +394,7 @@ class ModelAdapter:
         seqs, starts = [], []
         for p, r in zip(prompts, responses):
             pre = self.tokenize([self.render(p)])["input_ids"][0]
-            ans = torch.tensor(self.tokenizer(r, add_special_tokens=False)["input_ids"], dtype=pre.dtype)
+            ans = torch.tensor(self.encode_text_ids(r, add_special_tokens=False), dtype=pre.dtype)
             seqs.append(torch.cat([pre.cpu(), ans]))
             starts.append(len(pre))
         return self.sequence_logprobs(seqs, starts)
@@ -644,6 +648,10 @@ class ModelAdapter:
     def stream_gain(self, key: WriterKey, target_layer: int, device: torch.device | str | None = None) -> Tensor | None:
         """[S] first-order per-stream retention from right after writer `key` to layer `target_layer`'s output,
         or None if streams are carried unattenuated (gain 1)."""
+        return None
+
+    def stream_readout_weights(self) -> Tensor | None:
+        """[S] final head stream collapse weights (e.g. NemoChonk `hc_head`), or None if uniform / single-stream."""
         return None
 
     def shared_expert_gate(self, L: int) -> nn.Module | None:
