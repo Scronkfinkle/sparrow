@@ -77,8 +77,9 @@ def resolve_stream_weights(
     """Validate and move optional per-stream Lemma-1 weights ``q [S] >= 0`` onto ``dev``."""
     if stream_weights is None:
         return None
-    if len(stream_weights) != adapter.streams:
-        raise ValueError(f"stream_weights length {len(stream_weights)} != adapter.streams {adapter.streams}")
+    streams = int(getattr(adapter, "streams", 1))
+    if len(stream_weights) != streams:
+        raise ValueError(f"stream_weights length {len(stream_weights)} != adapter.streams {streams}")
     q = torch.tensor([float(x) for x in stream_weights], dtype=torch.float32, device=dev)
     if bool((q < 0).any()) or float(q.sum().item()) <= 0.0:
         raise ValueError(f"stream_weights must be non-negative with positive sum, got {list(stream_weights)}")
@@ -154,7 +155,8 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
     missing = [w for w in writers if w not in cap.Z]
     if missing:
         raise ValueError(f"writers {missing} were not captured")
-    dev, S = torch.device(device) if device is not None else default_device(), adapter.streams
+    dev = torch.device(device) if device is not None else default_device()
+    S = int(getattr(adapter, "streams", 1))
     q = resolve_stream_weights(adapter, spec.stream_weights, dev)
     mute_damp = float(getattr(spec, "muted_stream_damping", 0.0) or 0.0)
     q_denom = (

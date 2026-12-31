@@ -33,7 +33,7 @@ THIN_SEED, SUBSAMPLE_SEED = 1, 0  # research: thinning generator seed 1, row sub
 def _capture_items(adapter: ModelAdapter, items: Sequence[Item], writers: Sequence[WriterKey], max_rows: int,
                    batch_size: int | None = None) -> tuple[dict, dict, Tensor, Tensor]:
     """Writer inputs z (fp16 cpu), stream reach a ([n, S] float32 cpu), flags [n] long, and modes [n] long."""
-    S = adapter.streams
+    S = int(getattr(adapter, "streams", 1))
     bsz = batch_size or max(1, adapter.spec.batch_size // 2)
     Z: dict = {w: [] for w in writers}
     A: dict = {w: [] for w in writers}
@@ -101,11 +101,12 @@ class FoldVector:
         self.spec = (spec or Stage1Spec(bad="", good="")).model_copy(
             update={"writer_kinds": kinds, "benign_null": 0.0, "writer_layers": None})
         sw = self.spec.stream_weights
+        streams = int(getattr(adapter, "streams", 1))
         raw_V = {int(L): v.float() for L, v in V.items()}
-        self.V = mask_stream_vectors(raw_V, sw, adapter.streams)
+        self.V = mask_stream_vectors(raw_V, sw, streams)
         self.V_by_mode = (
             {
-                int(m): mask_stream_vectors({int(L): v.float() for L, v in vm.items()}, sw, adapter.streams)
+                int(m): mask_stream_vectors({int(L): v.float() for L, v in vm.items()}, sw, streams)
                 for m, vm in V_by_mode.items()
             }
             if V_by_mode is not None else None
@@ -141,7 +142,8 @@ class FoldVector:
     def fold(self, s: float, hw: float, mode: str = "gated") -> dict[WriterKey, Tensor]:
         """dW (float32 cpu) per band attention writer. mode "gated": target s*v_L on flagged rows, 0 elsewhere;
         anything else: target on every row."""
-        n_layers, width = self.adapter.n_layers, self.adapter.streams * self.adapter.width
+        streams = int(getattr(self.adapter, "streams", 1))
+        n_layers, width = self.adapter.n_layers, streams * self.adapter.width
         out: dict[WriterKey, Tensor] = {}
         for L in sorted({L for L, _ in self.writers}):
             spec = self.spec.model_copy(update={"writer_layers": [L], "harmless_weight": hw})

@@ -446,7 +446,7 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
         for m in active_modes:
             if pos_by[m] and neg_by[m]:
                 vm = label_vector(adapter, [item(i, 1) for i in pos_by[m]], [item(i, 1) for i in neg_by[m]], band)
-                vm = mask_stream_vectors(vm, s1.stream_weights, adapter.streams)
+                vm = mask_stream_vectors(vm, s1.stream_weights, int(getattr(adapter, "streams", 1)))
                 if m == 1 and spec.protect_think_close > 0:
                     vm = protect_think_close_vectors(vm, close_dir, spec.protect_think_close)
                 V_by_mode[m] = vm
@@ -469,7 +469,7 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
                      {k: round(v, 3) for k, v in info["cos_direct_think"].items()})
     else:
         V = label_vector(adapter, [item(i, 1) for i in pos], [item(i, 1) for i in neg], band)
-        V = mask_stream_vectors(V, s1.stream_weights, adapter.streams)
+        V = mask_stream_vectors(V, s1.stream_weights, int(getattr(adapter, "streams", 1)))
         if active_modes == [1] and spec.protect_think_close > 0:
             V = protect_think_close_vectors(V, close_dir, spec.protect_think_close)
     info["v_norm"] = {str(L): float(V[L].norm()) for L in band}

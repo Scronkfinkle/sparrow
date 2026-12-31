@@ -79,9 +79,11 @@ class ModelSpec(_Spec):
     legacy_prompt_special_tokens: bool = Field(
         default=False, description="Tokenize the single-turn prompt path with the tokenizer's default special tokens "
         "(kept for exact reproduction of older checkpoints).")
-    backend: Literal["hf", "vllm", "vllm_subprocess", "auto"] = Field(
+    backend: Literal["hf", "vllm", "vllm_subprocess", "vllm_http", "auto"] = Field(
         default="hf", description='Generation backend: "hf" (PyTorch/transformers), "vllm" (in-process vLLM with LoRA hot-swap), '
-        '"vllm_subprocess" (isolated vllm_python worker), or "auto" (use vLLM if available, else hf).')
+        '"vllm_subprocess" (isolated vllm_python worker), "vllm_http" (persistent local vLLM patch server), or "auto".')
+    vllm_url: str | None = Field(
+        default=None, description="Base URL of a persistent sparrow vLLM patch server (e.g. 'http://127.0.0.1:8099').")
     vllm_python: str | None = Field(
         default=None, description="Optional path to an isolated Python executable with vLLM installed (for subprocess mode).")
     vllm_tp: int = Field(default=1, ge=1, description="Tensor-parallel size when using the vLLM backend.")

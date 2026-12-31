@@ -86,13 +86,14 @@ def think_close_readout_direction(adapter: ModelAdapter) -> Tensor | None:
     if close_id < 0 or close_id >= w.shape[0]:
         return None
     vec = w[close_id].detach().float().cpu()
-    if adapter.streams > 1:
+    streams = int(getattr(adapter, "streams", 1))
+    if streams > 1:
         rw = adapter.stream_readout_weights() if hasattr(adapter, "stream_readout_weights") else None
-        if rw is not None and rw.numel() == adapter.streams:
+        if rw is not None and rw.numel() == streams:
             vec = (rw.detach().float().cpu()[:, None] * vec[None, :]).reshape(-1)
         else:
-            vec = vec.repeat(adapter.streams)
-    if vec.numel() != adapter.streams * adapter.width or float(vec.norm()) < 1e-12:
+            vec = vec.repeat(streams)
+    if vec.numel() != streams * adapter.width or float(vec.norm()) < 1e-12:
         return None
     return F.normalize(vec, dim=0)
 

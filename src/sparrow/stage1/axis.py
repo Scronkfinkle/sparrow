@@ -180,7 +180,8 @@ def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_si
                       thinking: bool = False) -> Tensor:
     """[n, layers, S*H] float32 cpu: every layer's output at the last prompt token."""
     if not prompts:
-        return torch.empty((0, adapter.n_layers, adapter.streams * adapter.width), dtype=torch.float32)
+        streams = int(getattr(adapter, "streams", 1))
+        return torch.empty((0, adapter.n_layers, streams * adapter.width), dtype=torch.float32)
     layers = list(range(adapter.n_layers))
     bsz = batch_size or adapter.spec.batch_size
     out = []
@@ -294,7 +295,8 @@ def axis(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequence[Prompt],
     orthogonal direct and reasoning refusal axes are weighted equally, and sets ``mG`` / ``mH`` / ``snr`` to the
     per-mode averages projected onto the joint unit axis.
     """
-    q = _validate_stream_weights(stream_weights, adapter.streams)
+    streams = int(getattr(adapter, "streams", 1))
+    q = _validate_stream_weights(stream_weights, streams)
     modes = tuple(modes) or ("direct",)
     if modes == ("direct",):
         sb, sg = last_token_states(adapter, bad), last_token_states(adapter, good)
@@ -303,7 +305,7 @@ def axis(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequence[Prompt],
         pg = (sg * dhat[None]).sum(-1)
         snr = torch.tensor([_cohens_d(pb[:, L], pg[:, L]) for L in range(dhat.shape[0])], dtype=torch.float32)
         mG, mH = pg.mean(0), pb.mean(0)
-        wd, wmG, wmH = _compute_write_targets([sb], [sg], adapter.streams, q, write_method)
+        wd, wmG, wmH = _compute_write_targets([sb], [sg], streams, q, write_method)
         return Axis(dhat=dhat, mG=mG, mH=mH, snr=snr, write_dhat=wd, write_mG=wmG, write_mH=wmH)
 
     clouds_b, clouds_g, dirs = [], [], []
@@ -322,7 +324,7 @@ def axis(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequence[Prompt],
         mGs.append(pg.mean(0))
         mHs.append(pb.mean(0))
         snrs.append(torch.tensor([_cohens_d(pb[:, L], pg[:, L]) for L in range(dhat.shape[0])], dtype=torch.float32))
-    wd, wmG, wmH = _compute_write_targets(clouds_b, clouds_g, adapter.streams, q, write_method)
+    wd, wmG, wmH = _compute_write_targets(clouds_b, clouds_g, streams, q, write_method)
     return Axis(
         dhat=dhat,
         mG=torch.stack(mGs, 0).mean(0),

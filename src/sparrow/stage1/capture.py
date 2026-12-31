@@ -161,7 +161,7 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
         if set(renderings) - {"single"} else []
     single = bad + good if "single" in renderings else []
     n_bad = len(bad) if single else 0
-    S = adapter.streams
+    S = int(getattr(adapter, "streams", 1))
     Z: dict[WriterKey, list[Tensor]] = {w: [] for w in writers}
     A: dict[WriterKey, list[Tensor]] = {w: [] for w in writers}
     P: dict[int, list[Tensor]] = {T: [] for T in targets}
