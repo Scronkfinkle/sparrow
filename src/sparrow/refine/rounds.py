@@ -186,6 +186,10 @@ def round_settings(project: Project, adapter: ModelAdapter, k: int) -> dict:
         out["multiturn_primers"] = r.multiturn_primers
     if adapter.spec.temperature > 0:
         out["sampling"] = adapter.spec.sampling_dict()
+    if r.exclude_benign_unterminated_sources:
+        out["exclude_benign_unterminated_sources"] = list(r.exclude_benign_unterminated_sources)
+    if r.min_mode_refused > 1:
+        out["min_mode_refused"] = r.min_mode_refused
     return out
 
 
@@ -227,7 +231,8 @@ def pool_answers(adapter: ModelAdapter, store: Store, edit: Edit, users: list[st
         rendered = [adapter.render(Prompt(u), thinking=True) for u in users]
         keys = [(adapter.model_key, edit.edit_id, _render_key(t), max_new_tokens) for t in rendered]
         items_in = rendered
-    bsz = adapter.spec.batch_size
+    _resolve = getattr(adapter, "_resolve_backend", None)
+    bsz = max(adapter.spec.batch_size, 256) if (callable(_resolve) and _resolve() is not None) else adapter.spec.batch_size
 
     def gen(batch: list[str]) -> list[str]:
         tag = " (multiturn)" if histories is not None else (" (think)" if thinking else "")
@@ -256,13 +261,16 @@ def pool_answers(adapter: ModelAdapter, store: Store, edit: Edit, users: list[st
 
 def pool_labels(project: Project, adapter: ModelAdapter, store: Store, judge: RefusalJudge, edit: Edit,
                 users: list[str], pool_hash: str,
-                mt_histories: list[tuple[str, str]] | None = None) -> tuple[list[str], list[bool]]:
+                mt_histories: list[tuple[str, str]] | None = None,
+                sources: Sequence[str] | None = None) -> tuple[list[str], list[bool]]:
     """``(answers, refused)`` of one edit on the pool; labels cached as a store artifact."""
     jid = judge_identity(project, judge)
     r = project.refine
     ntok = r.answer_tokens
     share = r.think_share
     mt_share = r.multiturn_share
+    excl_benign = set(r.exclude_benign_unterminated_sources)
+    unterminated_mask = [False] * len(users)
     if share <= 0 and mt_share <= 0:
         answers = pool_answers(adapter, store, edit, users, ntok, thinking=False)
         judge_answers = answers
@@ -292,13 +300,19 @@ def pool_labels(project: Project, adapter: ModelAdapter, store: Store, judge: Re
         for i, raw in zip(t_idx, t_raw):
             answers[i] = raw
             post = answer_after_thought(adapter, raw)
-            judge_answers[i] = post if post is not None and post.strip() else ""
+            if post is not None and post.strip():
+                judge_answers[i] = post
+            else:
+                judge_answers[i] = ""
+                unterminated_mask[i] = True
         for i, a in zip(m_idx, m_ans):
             answers[i] = a
             judge_answers[i] = a
         cache_key = [jid, pool_hash, ntok, share, r.think_answer_tokens]
         if mt_share > 0:
             cache_key.extend([mt_share, r.multiturn_primers])
+        if excl_benign:
+            cache_key.append(sorted(excl_benign))
     rel = f"refine/labels/{adapter.spec.id}/{edit.edit_id}/{content_hash(cache_key)}.json"
     cached = store.get_json(rel, None)
     if cached is not None and cached["answers"] == content_hash(answers):
@@ -306,6 +320,15 @@ def pool_labels(project: Project, adapter: ModelAdapter, store: Store, judge: Re
     refused = [is_refused(x) for x in judge.label(list(users), list(judge_answers))]
     if len(refused) != len(users):
         raise ValueError(f"judge returned {len(refused)} labels for {len(users)} answers")
+    if excl_benign and sources is not None:
+        n_exempt = 0
+        for i, src in enumerate(sources):
+            if unterminated_mask[i] and src in excl_benign:
+                refused[i] = False
+                n_exempt += 1
+        if n_exempt:
+            log.info("edit %s: exempted %d benign unterminated thinking responses from refused (%s)",
+                     edit.edit_id, n_exempt, sorted(excl_benign))
     store.put_json(rel, {"edit_id": edit.edit_id, "judge": jid, "pool": pool_hash, "answers": content_hash(answers),
                          "refused": refused})
     return answers, refused
@@ -378,7 +401,8 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
 
     labs, all_answers = [], []
     for e in _lineage(parent):
-        a, lab = pool_labels(project, adapter, store, judge, e, users, pool_hash, mt_histories=mt_histories)
+        a, lab = pool_labels(project, adapter, store, judge, e, users, pool_hash, mt_histories=mt_histories,
+                             sources=sources)
         labs.append(lab)
         all_answers.append(a)
     answers = all_answers[-1]
@@ -435,11 +459,14 @@ def _compute_round(project: Project, adapter: ModelAdapter, store: Store, parent
         }
         V_by_mode = {}
         for m in active_modes:
-            if pos_by[m] and neg_by[m]:
+            if pos_by[m] and len(neg_by[m]) >= spec.min_mode_refused:
                 vm = label_vector(adapter, [item(i, 1) for i in pos_by[m]], [item(i, 1) for i in neg_by[m]], band)
                 if m == 1 and spec.protect_think_close > 0:
                     vm = protect_think_close_vectors(vm, close_dir, spec.protect_think_close)
                 V_by_mode[m] = vm
+            elif pos_by[m] and neg_by[m]:
+                log.info("round %d: skipping mode %s (%d refused_now < min_mode_refused=%d)",
+                         len(parent.parts), MODE_NAMES[m], len(neg_by[m]), spec.min_mode_refused)
         if not V_by_mode:
             info["skipped"] = f"no mode has both delivered and refused prompts: {info['by_mode']}"
             store.put_json(f"{rd}/info.json", info)

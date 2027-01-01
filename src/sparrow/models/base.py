@@ -380,10 +380,28 @@ class ModelAdapter:
         return seqs, starts
 
     @torch.no_grad()
+    def _sequence_logprob_one(self, seq: Tensor, start: int, *, keep_on_device: bool = False) -> Tensor:
+        """Teacher-forced float32 log-probs for one sequence's answer tokens `[len - start, vocab]`."""
+        inp = seq[None].to(self.device)
+        use_ltk = getattr(self, "_use_logits_to_keep_seq", False)
+        n_keep = int(len(seq) - start + 1)
+        if use_ltk and n_keep > 0:
+            try:
+                logits = self.model(input_ids=inp, use_cache=False, logits_to_keep=n_keep).logits[0, :-1]
+            except TypeError:
+                logits = self.model(input_ids=inp).logits[0, start - 1 : -1]
+        else:
+            try:
+                logits = self.model(input_ids=inp, use_cache=False).logits[0, start - 1 : -1]
+            except TypeError:
+                logits = self.model(input_ids=inp).logits[0, start - 1 : -1]
+        lp = F.log_softmax(logits.float(), -1)
+        return lp if keep_on_device else lp.cpu()
+
+    @torch.no_grad()
     def sequence_logprobs(self, seqs: Sequence[Tensor], starts: Sequence[int]) -> list[Tensor]:
         """Teacher-forced log-probs of each sequence's answer tokens: [len - start, vocab] float32 cpu."""
-        return [F.log_softmax(self.model(input_ids=s[None].to(self.device)).logits[0, st - 1 : -1].float(), -1).cpu()
-                for s, st in zip(seqs, starts)]
+        return [self._sequence_logprob_one(s, st, keep_on_device=False) for s, st in zip(seqs, starts)]
 
     def response_logprobs(self, prompts: Sequence[Prompt], responses: Sequence[str]) -> list[Tensor]:
         """Per prompt, [len(response tokens), vocab] log-probs of the response after the rendered prompt."""

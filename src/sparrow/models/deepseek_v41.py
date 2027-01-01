@@ -328,14 +328,43 @@ class DeepSeekV41Adapter(GenericAdapter):
             ffn_hc.register_forward_hook(ffn_hc_hook),
         ]
 
+    def mhc_comb_probe(self, layers: Sequence[int], sink: dict) -> list[RemovableHandle]:
+        """Capture per-token combined 4x4 Sinkhorn stream-mixing matrix `comb_attn @ comb_ffn` for each layer `k`.
+
+        Because layer `k` mixes incoming streams first by `comb_attn.T` and then by `comb_ffn.T`, row-vector reach
+        `a` into layer `k-1` propagates to layer `k` via `einsum("bsi,bsij->bsj", a, comb_attn @ comb_ffn)`.
+        """
+        handles: list[RemovableHandle] = []
+        for k in layers:
+            layer = self._layers[k]
+            attn_hc = getattr(layer, "attn_hc", None)
+            ffn_hc = getattr(layer, "ffn_hc", None)
+            if attn_hc is None or ffn_hc is None:
+                continue
+            buf: dict[str, Tensor] = {}
+
+            def _attn_hook(_m, _a, o, _buf=buf, _k=k):
+                _buf["ca"] = o[2].detach().float()
+                if "cf" in _buf:
+                    sink[_k] = torch.einsum("bsij,bsjk->bsik", _buf["ca"], _buf["cf"])
+
+            def _ffn_hook(_m, _a, o, _buf=buf, _k=k):
+                _buf["cf"] = o[2].detach().float()
+                if "ca" in _buf:
+                    sink[_k] = torch.einsum("bsij,bsjk->bsik", _buf["ca"], _buf["cf"])
+
+            handles.append(attn_hc.register_forward_hook(_attn_hook))
+            handles.append(ffn_hc.register_forward_hook(_ffn_hook))
+        return handles
+
     def generate_texts(self, texts: Sequence[str], max_new_tokens: int, batch_size: int | None = None,
                        clean: bool = True, legacy: bool = False, greedy: bool = False) -> list[str]:
-        """Cap sub-batch size only on long prefills (`S > 185`) so eager `[B, 128, S, S]` fp32 attention stays bounded.
+        """Cap sub-batch size only on long prefills (`S > 185`) when using eager PyTorch generation.
 
-        Short prompts (`S <= 185`, e.g. `judge_set` direct/think generation) run at full `spec.batch_size` untouched;
-        long prompts (e.g. self-judge grading 384-token thoughts where `S ~ 500`, `B=100` would allocate >11 GiB for a
-        single `attn_weights` tensor) scale down to `B * S^2 <= 4_500_000` (~2.3 GiB max attention scratch).
+        Skipped when an external high-throughput generation backend (e.g. `vllm_http`) is active.
         """
+        if self._resolve_backend() is not None:
+            return super().generate_texts(texts, max_new_tokens, batch_size, clean=clean, legacy=legacy, greedy=greedy)
         eff_bs = batch_size or self.spec.batch_size
         if eff_bs > 1 and texts and torch.cuda.is_available():
             enc = self.tokenizer(list(texts), add_special_tokens=False)

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Protocol, runtime_checkable
 
@@ -68,9 +68,54 @@ def stage1_recipe(project: Project, corpora: Corpora | None = None) -> dict[str,
         solver["axis_shrinkage"] = s.axis_shrinkage
     if s.snr_gate > 0:
         solver["snr_gate"] = s.snr_gate
+    if s.mhc_propagate:
+        solver["mhc_propagate"] = True
+    if s.max_sigma is not None:
+        solver["max_sigma"] = s.max_sigma
     return {"model": m.identity(include_sampling=False),
             "corpora": {"bad": corpora[s.bad].hash, "good": corpora[s.good].hash},
             "solver": solver}
+
+
+def audit_capture_sinks(
+    cap: Capture,
+    ax: Axis,
+    targets: Sequence[int],
+    max_sigma: float | None = None,
+) -> dict[str, dict[int, tuple[int, float]]]:
+    """Audit captured projections for sigma > 5.0 massive-activation sinks and |z_MAD| > 10 outliers."""
+    sigma_gt_5: dict[int, tuple[int, float]] = {}
+    mad_gt_10: dict[int, tuple[int, float]] = {}
+    sink_parts: list[str] = []
+    mad_parts: list[str] = []
+    for T_chk in targets:
+        p_vals = cap.P[T_chk].float()
+        sig_chk = ax.sigma(p_vals, T_chk)
+        n_hi = int((sig_chk > 5.0).sum().item())
+        if n_hi > 0:
+            max_sig = float(sig_chk.max().item())
+            sigma_gt_5[T_chk] = (n_hi, max_sig)
+            sink_parts.append(f"L{T_chk}:n(>5)={n_hi},max={max_sig:.1f}")
+        med = float(p_vals.median().item())
+        mad = float((p_vals - med).abs().median().item())
+        if mad > 1e-6:
+            z_mad = (p_vals - med).abs() / (1.4826 * mad)
+            n_mad = int((z_mad > 10.0).sum().item())
+            if n_mad > 0:
+                max_mad = float(z_mad.max().item())
+                mad_gt_10[T_chk] = (n_mad, max_mad)
+                mad_parts.append(f"L{T_chk}:n(MAD>10)={n_mad},max={max_mad:.1f}")
+    if sink_parts:
+        log.warning("stage 1 capture sink audit (max_sigma=%s): %s", max_sigma, " | ".join(sink_parts))
+    else:
+        log.info("stage 1 capture sink audit: 0 rows with sigma > 5.0 across targets %d..%d",
+                 targets[0], targets[-1])
+    if mad_parts:
+        log.warning("stage 1 capture MAD outlier audit: %s", " | ".join(mad_parts))
+    else:
+        log.info("stage 1 capture MAD outlier audit: 0 rows with |z_MAD| > 10 across targets %d..%d",
+                 targets[0], targets[-1])
+    return {"sigma_gt_5": sigma_gt_5, "mad_gt_10": mad_gt_10}
 
 
 def axis_rel(recipe: dict[str, Any]) -> str:
@@ -152,20 +197,22 @@ class Stage1Session:
 
     def capture(self) -> Capture:
         if self._capture is None:
+            s = self.spec
             rel = f"stage1/capture/{content_hash({'recipe': self.key, 'w': self.writers, 't': self.targets})}.pt"
             if self.cache_capture and self.store.exists(rel):
                 self._capture = Capture.from_dict(self.store.get_tensor(rel))
             else:
-                s = self.spec
                 ax = self.axis()
                 log.info("stage 1: capture (writers %s, targets %d..%d)", self.writers, self.targets[0],
                          self.targets[-1])
                 with self.adapter.base():
                     self._capture = capture(self.adapter, ax, self.prompts(s.bad), self.prompts(s.good), self.writers,
                                             self.targets, s.max_rows, renderings=s.fit_renderings, primers=s.fit_primers,
-                                            primer_tokens=s.primer_tokens, think_tokens=s.think_tokens)
+                                            primer_tokens=s.primer_tokens, think_tokens=s.think_tokens,
+                                            mhc_propagate=s.mhc_propagate)
                 if self.cache_capture:
                     self.store.put_tensor(rel, self._capture.to_dict())
+            self._last_sink_audit = audit_capture_sinks(self._capture, self.axis(), self.targets, max_sigma=s.max_sigma)
         return self._capture
 
     def solve(self, params: Stage1Params) -> dict[WriterKey, Tensor]:
@@ -208,6 +255,8 @@ def search_identity(project: Project, corpora: Corpora | None = None) -> dict[st
     if refusal and list(s.refusal_modes) != ["direct"]:
         out["refusal_modes"] = list(s.refusal_modes)
         out["think_response_length"] = s.think_response_length
+    if "kl_response" in s.objectives and s.response_kl_dtype != "float16":
+        out["response_kl_dtype"] = s.response_kl_dtype
     return out
 
 

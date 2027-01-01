@@ -38,7 +38,12 @@ def cached_generate(adapter: ModelAdapter, texts: Sequence[str], max_new_tokens:
     if store is None or edit_id is None:
         raw = adapter.generate_texts(texts, max_new_tokens, batch_size, clean=False)
     else:
-        bsz = batch_size or adapter.spec.batch_size
+        _resolve = getattr(adapter, "_resolve_backend", None)
+        bsz = batch_size or (
+            max(adapter.spec.batch_size, 256)
+            if (callable(_resolve) and _resolve() is not None)
+            else adapter.spec.batch_size
+        )
         keys = [(adapter.model_key, edit_id, _render_key(t), max_new_tokens) for t in texts]
         raw = store.generations().fill(
             keys, texts, lambda batch: adapter.generate_texts(batch, max_new_tokens, bsz, clean=False), bsz)
