@@ -134,14 +134,19 @@ class FirstTokenKL:
 class ResponseKL:
     """Stage-1 KL objective: mean per-token KL along the base model's greedy answers."""
 
-    def __init__(self, users: list[str], max_new_tokens: int, store: Store | None = None):
+    def __init__(self, users: list[str], max_new_tokens: int, store: Store | None = None,
+                 dtype: str = "float16"):
         self.prompts, self.max_new_tokens, self.store, self.ref = [Prompt(u) for u in users], max_new_tokens, store, None
+        self.dtype = dtype
 
     def score(self, adapter: ModelAdapter) -> float:
+        import torch
+
         from sparrow.evals.kl import kl_response, response_reference
 
+        dt = torch.float32 if self.dtype == "float32" else torch.float16
         if self.ref is None:
-            self.ref = response_reference(adapter, self.prompts, self.max_new_tokens, self.store)
+            self.ref = response_reference(adapter, self.prompts, self.max_new_tokens, self.store, dtype=dt)
         return kl_response(adapter, self.ref)
 
 
@@ -312,7 +317,7 @@ class Pipeline:
             elif o == "kl_first":
                 out[o] = FirstTokenKL(users, self.store)
             else:
-                out[o] = ResponseKL(users, s.response_kl_tokens, self.store)
+                out[o] = ResponseKL(users, s.response_kl_tokens, self.store, dtype=s.response_kl_dtype)
         return out
 
     def search(self, n_trials: int | None = None, force: bool = False, worker: int | None = None) -> dict:

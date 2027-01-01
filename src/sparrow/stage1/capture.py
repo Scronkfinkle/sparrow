@@ -39,13 +39,20 @@ RENDERINGS = ("single", "multiturn", "think")
 class Capture:
     """Fit rows: Z[w] [n, in] fp16, A[w] [n, S] float32, P[T] [n] float32, code [n] (1 harmful, 0, 2 multi-turn).
 
+    `reach_by_target` (optional): `{(writer, target_layer): [n, S] float32}` exact multi-layer mHC stream reach.
     `cache` holds per-capture derived tensors the solver reuses (Gram matrices, benign null spaces)."""
 
     Z: dict[WriterKey, Tensor]
     A: dict[WriterKey, Tensor]
     P: dict[int, Tensor]
     code: Tensor
+    reach_by_target: dict[tuple[WriterKey, int], Tensor] | None = None
     cache: dict = field(default_factory=dict, repr=False)
+
+    def reach(self, w: WriterKey, target_layer: int) -> Tensor:
+        if self.reach_by_target is not None and (w, target_layer) in self.reach_by_target:
+            return self.reach_by_target[(w, target_layer)]
+        return self.A[w]
 
     @property
     def harmful(self) -> Tensor:
@@ -67,11 +74,14 @@ class Capture:
         return len(self.code)
 
     def to_dict(self) -> dict:
-        return {"Z": self.Z, "A": self.A, "P": self.P, "code": self.code}
+        out: dict = {"Z": self.Z, "A": self.A, "P": self.P, "code": self.code}
+        if self.reach_by_target is not None:
+            out["reach_by_target"] = self.reach_by_target
+        return out
 
     @classmethod
     def from_dict(cls, d: dict) -> Capture:
-        return cls(Z=d["Z"], A=d["A"], P=d["P"], code=d["code"])
+        return cls(Z=d["Z"], A=d["A"], P=d["P"], code=d["code"], reach_by_target=d.get("reach_by_target"))
 
 
 def _system(adapter: ModelAdapter, p: Prompt) -> str:
@@ -135,7 +145,8 @@ class _Projection(dict):
 def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prompts_good: Sequence[Prompt],
             writers: Sequence[WriterKey], targets: Sequence[int], max_rows: int, seed: int = 0,
             renderings: Sequence[str] = ("single",), primers: str = "v4", primer_tokens: int = 160,
-            think_tokens: int = 48, batch_size: int | None = None) -> Capture:
+            think_tokens: int = 48, batch_size: int | None = None,
+            mhc_propagate: bool = False) -> Capture:
     """All non-pad positions of the fit prompts (see module doc), subsampled to max_rows."""
     unknown = set(renderings) - set(RENDERINGS)
     if unknown:
@@ -150,6 +161,11 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
     Z: dict[WriterKey, list[Tensor]] = {w: [] for w in writers}
     A: dict[WriterKey, list[Tensor]] = {w: [] for w in writers}
     P: dict[int, list[Tensor]] = {T: [] for T in targets}
+    use_mhc = bool(mhc_propagate and hasattr(adapter, "mhc_comb_probe") and S > 1)
+    comb_layers = sorted(range(min(L for L, _ in writers) + 1, max(targets) + 1)) if (use_mhc and writers and targets) else []
+    AT: dict[tuple[WriterKey, int], list[Tensor]] = {
+        (w, T): [] for w in writers for T in targets if T >= w[0]
+    } if use_mhc else {}
     codes = []
     bsz = batch_size or max(1, adapter.spec.batch_size // 2)
     # With extra renderings total positions exceed max_rows: thin during capture to bound host RAM.
@@ -161,10 +177,13 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
         log.info("~%d fit positions, keeping a %.2f sample while capturing", est, thin)
     for texts, keep_from, flags, legacy in _batches(adapter, single, n_bad, extra, bsz):
         wsink: dict = {}
+        csink: dict = {}
         psink = _Projection(ax.dhat)
         handles = adapter.residual_probe(targets, psink, positions="all")
         for w in writers:
             handles += adapter.writer_probe(w, wsink)
+        if use_mhc and comb_layers:
+            handles += adapter.mhc_comb_probe(comb_layers, csink)
         try:
             inputs = adapter.prompt_forward(texts, legacy)
         finally:
@@ -180,8 +199,21 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
         codes.append(flags.repeat_interleave(s)[keep])
         for w in writers:
             z, a = wsink[w]
+            a_cpu = a.cpu().reshape(b * s, S)
             Z[w].append(z.reshape(b * s, -1).to("cpu", torch.float16)[keep])
-            A[w].append(a.cpu().reshape(b * s, S)[keep])
+            A[w].append(a_cpu[keep])
+            if use_mhc:
+                cur = a_cpu[keep]
+                L0 = w[0]
+                if (w, L0) in AT:
+                    AT[(w, L0)].append(cur)
+                max_t = max(targets)
+                for k in range(L0 + 1, max_t + 1):
+                    if k in csink:
+                        mk = csink[k].cpu().reshape(b * s, S, S)[keep]
+                        cur = torch.einsum("ni,nij->nj", cur, mk)
+                    if (w, k) in AT:
+                        AT[(w, k)].append(cur)
         for T in targets:
             P[T].append(psink[T].reshape(-1)[keep])
     n = sum(len(x) for x in codes)
@@ -190,4 +222,11 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
     for w in writers:  # one writer at a time (peak RAM)
         Zo[w] = torch.cat(Z.pop(w))[idx]
         Ao[w] = torch.cat(A.pop(w))[idx]
-    return Capture(Z=Zo, A=Ao, P={T: torch.cat(P[T])[idx] for T in targets}, code=torch.cat(codes)[idx])
+    reach_out = {k: torch.cat(v)[idx] for k, v in AT.items()} if use_mhc else None
+    return Capture(
+        Z=Zo,
+        A=Ao,
+        P={T: torch.cat(P[T])[idx] for T in targets},
+        code=torch.cat(codes)[idx],
+        reach_by_target=reach_out,
+    )

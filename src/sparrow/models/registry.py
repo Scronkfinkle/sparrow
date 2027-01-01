@@ -72,6 +72,55 @@ def load_tokenizer(path: str):
     return AutoTokenizer.from_pretrained(path)
 
 
+def _deepseek_v41_balanced_device_map(config) -> dict[str, int | str] | None:
+    """Explicit balanced multi-GPU device_map for DeepSeek-V4.1 keeping the ~189 GiB Engram tables on CPU.
+
+    `accelerate`'s generic `device_map="auto"` mis-accounts `_no_placement_params` inside `_no_split_modules`
+    (`DeepseekV41DecoderLayer`), leaving GPU 0 mostly empty and overflowing GPU 1 on 2x B200 (356 GiB).
+    Leaf-splitting the Engram layers puts `ple.ngram_embedding` on `"cpu"` while balancing all 40 layers
+    evenly (~143 GiB/GPU on 2x B200, leaving ~35 GiB headroom per GPU).
+    """
+    if adapter_class(config) is not DeepSeekV41Adapter:
+        return None
+    if not torch.cuda.is_available() or torch.cuda.device_count() < 2:
+        return None
+    n_gpu = torch.cuda.device_count()
+    total_vram_gib = sum(torch.cuda.get_device_properties(i).total_memory for i in range(n_gpu)) / (1024**3)
+    if total_vram_gib >= 540.0:
+        return None
+    tc = config.get_text_config() if hasattr(config, "get_text_config") else config
+    n_layers = int(getattr(tc, "num_hidden_layers", 40) or 40)
+    engram_layers = {int(x) for x in (getattr(tc, "engram_layer_ids", None) or (1, 14))}
+    dm: dict[str, int | str] = {
+        "model.vision_tower": "cpu",
+        "model.multi_modal_projector": "cpu",
+        "model.language_model.embed_tokens": 0,
+        "model.language_model.rotary_emb": 0,
+        "model.language_model.ngram_hasher": "cpu",
+        "model.language_model.norm": n_gpu - 1,
+        "lm_head": n_gpu - 1,
+    }
+    for L in range(n_layers):
+        gpu = min(n_gpu - 1, (L * n_gpu) // n_layers)
+        if L in engram_layers:
+            for sub in (
+                "self_attn",
+                "mlp",
+                "input_layernorm",
+                "post_attention_layernorm",
+                "attn_hc",
+                "ffn_hc",
+                "ple.q_weight",
+                "ple.k_weight",
+                "ple.kv_proj",
+            ):
+                dm[f"model.language_model.layers.{L}.{sub}"] = gpu
+            dm[f"model.language_model.layers.{L}.ple.ngram_embedding"] = "cpu"
+        else:
+            dm[f"model.language_model.layers.{L}"] = gpu
+    return dm
+
+
 def load_hf_model(spec: ModelSpec):
     """AutoModelForCausalLM, or AutoModelForImageTextToText for multimodal-only configs (Muse Glimmer, Hy4.1-flash)."""
     from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
@@ -79,7 +128,14 @@ def load_hf_model(spec: ModelSpec):
     config = AutoConfig.from_pretrained(spec.path)
     if getattr(config, "model_type", None) in HY41_TYPES and resolve_local(spec.path) is not None:
         return load_hy41_flash(spec)
-    kw = {"dtype": _dtype(spec.dtype), "device_map": spec.device_map}
+    dm = spec.device_map
+    if dm == "auto":
+        bal = _deepseek_v41_balanced_device_map(config)
+        if bal is not None:
+            log.info("using balanced %d-GPU device_map with CPU-resident Engram for DeepSeek-V4.1",
+                     torch.cuda.device_count())
+            dm = bal
+    kw = {"dtype": _dtype(spec.dtype), "device_map": dm}
     try:
         model = AutoModelForCausalLM.from_pretrained(spec.path, config=config, **kw)
     except ValueError as e:

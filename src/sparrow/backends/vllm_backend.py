@@ -268,6 +268,18 @@ class RemoteVLLMBackend:
             raise RuntimeError(f"vLLM patch server error: {data['error']}")
         return data["token_ids"]
 
+    def health(self) -> dict[str, Any]:
+        import urllib.request
+
+        with urllib.request.urlopen(f"{self.url}/health", timeout=30.0) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def verify_base(self) -> dict[str, Any]:
+        import urllib.request
+
+        with urllib.request.urlopen(f"{self.url}/verify_base", timeout=60.0) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
     def close(self) -> None:
         return None
 
@@ -308,22 +320,41 @@ def create_backend(spec: ModelSpec) -> GenerationBackend | None:
 class EphemeralLoraCache:
     """Caches exported PEFT LoRA directories keyed by active edit tensor hash for fast vLLM hot-swap."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 4) -> None:
         self._root: Path | None = None
         self._entries: dict[str, tuple[Path, int]] = {}
+        self._order: list[str] = []
         self._next_id = 1
+        self._max_entries = max(1, int(max_entries))
+
+    @staticmethod
+    def _base_tmp_dir() -> str | None:
+        shm = Path("/dev/shm")
+        if shm.is_dir():
+            try:
+                if shutil.disk_usage(shm).free >= 2 * (1024**3):
+                    return str(shm)
+            except OSError:
+                pass
+        return None
 
     def export(self, adapter: Any, edit_hash: str) -> tuple[Path, int]:
         if edit_hash in self._entries:
             return self._entries[edit_hash]
         if self._root is None:
-            self._root = Path(tempfile.mkdtemp(prefix="sparrow_lora_cache_"))
+            self._root = Path(tempfile.mkdtemp(prefix="sparrow_lora_cache_", dir=self._base_tmp_dir()))
         lid = self._next_id
         self._next_id += 1
         out = self._root / f"edit_{lid}_{edit_hash[:12]}"
         out.mkdir(parents=True, exist_ok=True)
         adapter._peft.save_pretrained(str(out))
         self._entries[edit_hash] = (out, lid)
+        self._order.append(edit_hash)
+        while len(self._order) > self._max_entries:
+            old_key = self._order.pop(0)
+            old_dir, _ = self._entries.pop(old_key, (None, 0))
+            if old_dir is not None and old_dir.exists():
+                shutil.rmtree(old_dir, ignore_errors=True)
         return out, lid
 
     def cleanup(self) -> None:
@@ -331,3 +362,4 @@ class EphemeralLoraCache:
             shutil.rmtree(self._root, ignore_errors=True)
         self._root = None
         self._entries.clear()
+        self._order.clear()

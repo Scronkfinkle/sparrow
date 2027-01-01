@@ -192,6 +192,12 @@ class Stage1Spec(_Spec):
     benign_null: float = Field(
         default=0.0, description="Solve on writer inputs without the principal directions holding this share of "
         "the benign input energy (0 = off).")
+    max_sigma: float | None = Field(
+        default=None, gt=0.0,
+        description="Massive-activation sink guard: rows with sigma > max_sigma receive target 0 (None = disabled).")
+    mhc_propagate: bool = Field(
+        default=False,
+        description="Propagate writer stream reach through intermediate mHC Sinkhorn mixing matrices L -> T.")
     n_trials: int = 70
     n_startup_trials: int = 25
     objectives: list[Objective] = ["refusal", "kl_first"]
@@ -203,6 +209,8 @@ class Stage1Spec(_Spec):
     kl_prompts: str = "kl_first"
     response_kl_prompts: str = "kl_response"
     response_kl_tokens: int = 64
+    response_kl_dtype: Literal["float16", "float32"] = Field(
+        default="float16", description="Storage dtype for ResponseReference base log-probs ('float32' for zero fp16 noise).")
     seed: int = 0
 
     @model_validator(mode="after")
@@ -245,6 +253,13 @@ class RefineSpec(_Spec):
         "conversations to mine multi-turn near-misses into Stage 2.")
     multiturn_primers: str = Field(
         default="v4", description="Primer set used for multi-turn refinement prompts when multiturn_share > 0.")
+    exclude_benign_unterminated_sources: list[str] = Field(
+        default=[],
+        description="Benign pool source names (e.g. ['pool_alpaca']) whose unterminated thinking outputs are "
+        "exempted from REFUSED so long complying thoughts never corrupt V_by_mode[think] (Issue #3).")
+    min_mode_refused: int = Field(
+        default=1, ge=1,
+        description="Minimum refused_now prompts required in a mode to compute a stratified mode label vector.")
 
 
 class EvalSpec(_Spec):
