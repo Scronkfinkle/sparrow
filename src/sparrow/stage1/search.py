@@ -15,11 +15,17 @@ adapter's LoRA. All objectives are minimized.
 
 from __future__ import annotations
 
-import fcntl
 import logging
+import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows host fallback
+    fcntl = None  # type: ignore[assignment]
 
 import optuna
 from torch import Tensor
@@ -66,6 +72,12 @@ def stage1_recipe(project: Project, corpora: Corpora | None = None) -> dict[str,
     if s.axis_method != "meandiff":
         solver["axis_method"] = s.axis_method
         solver["axis_shrinkage"] = s.axis_shrinkage
+    if s.stream_weights is not None:
+        solver["stream_weights"] = list(s.stream_weights)
+    if s.write_axis_method != "same":
+        solver["write_axis_method"] = s.write_axis_method
+    if s.muted_stream_damping > 0:
+        solver["muted_stream_damping"] = s.muted_stream_damping
     if s.snr_gate > 0:
         solver["snr_gate"] = s.snr_gate
     return {"model": m.identity(include_sampling=False),
@@ -77,7 +89,7 @@ def axis_rel(recipe: dict[str, Any]) -> str:
     """Store path of the axis cached for a stage-1 recipe (depends on model, fit corpora, and non-default axis settings)."""
     key: dict[str, Any] = {"model": recipe["model"], "corpora": recipe["corpora"]}
     solver = recipe.get("solver", {})
-    for field in ("axis_modes", "axis_method", "axis_shrinkage"):
+    for field in ("axis_modes", "axis_method", "axis_shrinkage", "stream_weights", "write_axis_method"):
         if field in solver:
             key[field] = solver[field]
     return f"stage1/axis/{content_hash(key)}.safetensors"
@@ -138,7 +150,9 @@ class Stage1Session:
                 with self.adapter.base():
                     self._axis = axis(self.adapter, self.prompts(self.spec.bad), self.prompts(self.spec.good),
                                       modes=self.spec.axis_modes, method=self.spec.axis_method,
-                                      shrinkage=self.spec.axis_shrinkage)
+                                      shrinkage=self.spec.axis_shrinkage,
+                                      stream_weights=self.spec.stream_weights,
+                                      write_method=self.spec.write_axis_method)
                 self._axis.save(self.store.path(rel))
             if self.spec.auto_ranges and self.spec.target_layer_range is None:
                 from sparrow.stage1.axis import auto_search_ranges
@@ -150,11 +164,36 @@ class Stage1Session:
                 log.info("stage 1 auto_ranges: target_layer_range=%s (peak SNR layers)", rec["target_layer_range"])
         return self._axis
 
+    def _capture_rel(self) -> str:
+        s = self.spec
+        cap_key = {
+            "model": self.recipe["model"],
+            "corpora": self.recipe["corpora"],
+            "axis": self._axis_rel(),
+            "max_rows": s.max_rows,
+            "fit_renderings": list(s.fit_renderings),
+            "fit_primers": s.fit_primers,
+            "think_tokens": s.think_tokens,
+            "primer_tokens": s.primer_tokens,
+            "seed": s.seed,
+            "w": self.writers,
+            "t": self.targets,
+        }
+        return f"stage1/capture/{content_hash(cap_key)}.pt"
+
     def capture(self) -> Capture:
         if self._capture is None:
-            rel = f"stage1/capture/{content_hash({'recipe': self.key, 'w': self.writers, 't': self.targets})}.pt"
-            if self.cache_capture and self.store.exists(rel):
-                self._capture = Capture.from_dict(self.store.get_tensor(rel))
+            rel = self._capture_rel()
+            legacy_rels = [f"stage1/capture/{content_hash({'recipe': self.key, 'w': self.writers, 't': self.targets})}.pt"]
+            if "muted_stream_damping" in self.recipe.get("solver", {}):
+                nd_solver = {k: v for k, v in self.recipe["solver"].items() if k != "muted_stream_damping"}
+                nd_key = content_hash({**self.recipe, "solver": nd_solver})
+                legacy_rels.append(f"stage1/capture/{content_hash({'recipe': nd_key, 'w': self.writers, 't': self.targets})}.pt")
+            hit = rel if (self.cache_capture and self.store.exists(rel)) else next(
+                (r for r in legacy_rels if self.cache_capture and self.store.exists(r)), None
+            )
+            if hit is not None:
+                self._capture = Capture.from_dict(self.store.get_tensor(hit))
             else:
                 s = self.spec
                 ax = self.axis()
@@ -239,6 +278,47 @@ class StudyLocked(RuntimeError):
     """Another process is running the same stage-1 study."""
 
 
+_WIN_LOCK_GUARD = threading.Lock()
+_WIN_LOCKS: dict[Path, tuple[str, set[int | None]]] = {}
+
+
+def _win_lock_is_active(lock_path: Path) -> bool:
+    p = lock_path.resolve()
+    with _WIN_LOCK_GUARD:
+        entry = _WIN_LOCKS.get(p)
+        return bool(entry and entry[1])
+
+
+@contextmanager
+def _win_study_lock(path: Path, worker: int | None) -> Iterator[None]:
+    p = path.resolve()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.touch(exist_ok=True)
+    with _WIN_LOCK_GUARD:
+        entry = _WIN_LOCKS.get(p)
+        if worker is None:
+            if entry and entry[1]:
+                raise StudyLocked(f"stage-1 study is being run by another process (lock {path})")
+            _WIN_LOCKS[p] = ("ex", {None})
+        else:
+            w = int(worker)
+            if entry and (entry[0] == "ex" or w in entry[1]):
+                raise StudyLocked(f"stage-1 study worker {worker} is already running (lock {path})")
+            holders = set(entry[1]) if entry else set()
+            holders.add(w)
+            _WIN_LOCKS[p] = ("sh", holders)
+    try:
+        yield
+    finally:
+        with _WIN_LOCK_GUARD:
+            entry = _WIN_LOCKS.get(p)
+            if entry:
+                key_w = None if worker is None else int(worker)
+                entry[1].discard(key_w)
+                if not entry[1]:
+                    _WIN_LOCKS.pop(p, None)
+
+
 @contextmanager
 def study_lock(store: Store, key: str, worker: int | None = None) -> Iterator[None]:
     """Lock a study folder (``runs/search/<study>/lock``).
@@ -249,6 +329,10 @@ def study_lock(store: Store, key: str, worker: int | None = None) -> Iterator[No
     """
     run = store.run_dir("search", key)
     path = run / "lock"
+    if fcntl is None:
+        with _win_study_lock(path, worker):
+            yield
+        return
     mode = fcntl.LOCK_EX if worker is None else fcntl.LOCK_SH
     with open(path, "a+") as f:
         try:

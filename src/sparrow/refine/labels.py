@@ -41,19 +41,16 @@ def answer_item(adapter: ModelAdapter, user: str, answer: str, flag: int, ntok: 
     tok = adapter.tokenizer
     pt = adapter.render(Prompt(user, system), history=history, thinking=thinking)
     item_mode = (2 if history else int(thinking)) if mode is None else int(mode)
+    raw_ids = adapter.encode_text_ids(answer, add_special_tokens=False)
     if thinking:
         eos_ids = adapter.eos_token_ids() if hasattr(adapter, "eos_token_ids") else (
             [tok.eos_token_id] if tok.eos_token_id is not None else []
         )
         drop = {t for t in (*eos_ids, tok.pad_token_id, tok.bos_token_id) if t is not None}
-        if hasattr(adapter, "_encode_mistral_text") and getattr(adapter, "_is_mistral_common", False):
-            raw_ids = adapter._encode_mistral_text(answer)
-        else:
-            raw_ids = tok(answer, add_special_tokens=False)["input_ids"]
         ids = [t for t in raw_ids if t not in drop][:ntok]
         return Item(pt + tok.decode(ids, skip_special_tokens=False), adapter.n_tokens(pt) - 1, flag, item_mode)
-    special = set(tok.all_special_ids)
-    ids = [t for t in tok(answer, add_special_tokens=False)["input_ids"] if t not in special][:ntok]
+    special = set(getattr(tok, "all_special_ids", ()) or ())
+    ids = [t for t in raw_ids if t not in special][:ntok]
     return Item(pt + tok.decode(ids), adapter.n_tokens(pt) - 1, flag, item_mode)
 
 
@@ -89,11 +86,38 @@ def think_close_readout_direction(adapter: ModelAdapter) -> Tensor | None:
     if close_id < 0 or close_id >= w.shape[0]:
         return None
     vec = w[close_id].detach().float().cpu()
-    if adapter.streams > 1:
-        vec = vec.repeat(adapter.streams)
-    if vec.numel() != adapter.streams * adapter.width or float(vec.norm()) < 1e-12:
+    streams = int(getattr(adapter, "streams", 1))
+    if streams > 1:
+        rw = adapter.stream_readout_weights() if hasattr(adapter, "stream_readout_weights") else None
+        if rw is not None and rw.numel() == streams:
+            vec = (rw.detach().float().cpu()[:, None] * vec[None, :]).reshape(-1)
+        else:
+            vec = vec.repeat(streams)
+    if vec.numel() != streams * adapter.width or float(vec.norm()) < 1e-12:
         return None
     return F.normalize(vec, dim=0)
+
+
+def mask_stream_vectors(
+    V: dict[int, Tensor],
+    stream_weights: Sequence[float] | None,
+    streams: int,
+) -> dict[int, Tensor]:
+    """Zero out muted stream slices (``stream_weights[s] <= 0``) in per-layer ``[S*H]`` label vectors."""
+    if stream_weights is None or streams <= 1:
+        return V
+    if len(stream_weights) != streams:
+        raise ValueError(f"stream_weights length {len(stream_weights)} != streams {streams}")
+    active = torch.tensor([float(w) > 0.0 for w in stream_weights], dtype=torch.float32)
+    if bool((active > 0).all()):
+        return V
+    out: dict[int, Tensor] = {}
+    for L, v in V.items():
+        vf = v.float().cpu()
+        if vf.numel() % streams == 0:
+            vf = (vf.view(streams, -1) * active[:, None]).reshape(-1)
+        out[L] = vf
+    return out
 
 
 def protect_think_close_vectors(V: dict[int, Tensor], close_dir: Tensor | None, strength: float) -> dict[int, Tensor]:

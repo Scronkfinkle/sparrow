@@ -26,16 +26,25 @@ from torch import Tensor
 from sparrow.models.base import ModelAdapter, Prompt
 
 AxisMethod = Literal["meandiff", "fisher_lda"]
+WriteAxisMethod = Literal["same", "meandiff", "per_stream_meandiff"]
 
 
 @dataclass
 class Axis:
-    """Per-layer harm axis: ``dhat [L, S*H]`` (unit rows), ``mG [L]``, ``mH [L]``, optional ``snr [L]`` (float32 cpu)."""
+    """Per-layer harm axis: ``dhat [L, S*H]`` (unit rows), ``mG [L]``, ``mH [L]``, optional ``snr [L]`` (float32 cpu).
+
+    When readout gating is decoupled from weight writing (``write_method != "same"``), ``write_dhat [L, S*H]`` holds
+    the on-manifold write direction (unit per layer for ``"meandiff"``, or unit per active stream ``[L, S, H]`` for
+    ``"per_stream_meandiff"``) alongside ``write_mG`` / ``write_mH`` (``[L]`` or ``[L, S]``).
+    """
 
     dhat: Tensor
     mG: Tensor
     mH: Tensor
     snr: Tensor | None = None
+    write_dhat: Tensor | None = None
+    write_mG: Tensor | None = None
+    write_mH: Tensor | None = None
 
     @property
     def n_layers(self) -> int:
@@ -52,6 +61,12 @@ class Axis:
         out = {"dhat": self.dhat, "mG": self.mG, "mH": self.mH}
         if self.snr is not None:
             out["snr"] = self.snr
+        if self.write_dhat is not None:
+            out["write_dhat"] = self.write_dhat
+        if self.write_mG is not None:
+            out["write_mG"] = self.write_mG
+        if self.write_mH is not None:
+            out["write_mH"] = self.write_mH
         return out
 
     def save(self, path: Path | str) -> None:
@@ -64,7 +79,15 @@ class Axis:
         from safetensors.torch import load_file
 
         tensors = load_file(str(path))
-        return cls(dhat=tensors["dhat"], mG=tensors["mG"], mH=tensors["mH"], snr=tensors.get("snr"))
+        return cls(
+            dhat=tensors["dhat"],
+            mG=tensors["mG"],
+            mH=tensors["mH"],
+            snr=tensors.get("snr"),
+            write_dhat=tensors.get("write_dhat"),
+            write_mG=tensors.get("write_mG"),
+            write_mH=tensors.get("write_mH"),
+        )
 
 
 def _cohens_d(pb: Tensor, pg: Tensor) -> float:
@@ -157,7 +180,8 @@ def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_si
                       thinking: bool = False) -> Tensor:
     """[n, layers, S*H] float32 cpu: every layer's output at the last prompt token."""
     if not prompts:
-        return torch.empty((0, adapter.n_layers, adapter.streams * adapter.width), dtype=torch.float32)
+        streams = int(getattr(adapter, "streams", 1))
+        return torch.empty((0, adapter.n_layers, streams * adapter.width), dtype=torch.float32)
     layers = list(range(adapter.n_layers))
     bsz = batch_size or adapter.spec.batch_size
     out = []
@@ -174,41 +198,122 @@ def last_token_states(adapter: ModelAdapter, prompts: Sequence[Prompt], batch_si
     return torch.cat(out)
 
 
-def _direction_for_clouds(sb: Tensor, sg: Tensor, method: AxisMethod, shrinkage: float) -> Tensor:
+def _validate_stream_weights(stream_weights: Sequence[float] | None, streams: int) -> Tensor | None:
+    if stream_weights is None:
+        return None
+    if len(stream_weights) != streams:
+        raise ValueError(f"stream_weights length {len(stream_weights)} != adapter.streams {streams}")
+    q = torch.tensor([float(w) for w in stream_weights], dtype=torch.float32)
+    if bool((q < 0).any()) or float(q.sum().item()) <= 0.0:
+        raise ValueError(f"stream_weights must be non-negative with positive sum, got {list(stream_weights)}")
+    return q
+
+
+def _direction_for_clouds(
+    sb: Tensor,
+    sg: Tensor,
+    method: AxisMethod,
+    shrinkage: float,
+    stream_weights: Tensor | None = None,
+) -> Tensor:
+    if stream_weights is None:
+        if method == "meandiff":
+            return F.normalize(sb.mean(0) - sg.mean(0), dim=-1)
+        if method == "fisher_lda":
+            n_layers = sb.shape[1]
+            return torch.stack([_fisher_lda_dir(sb[:, L], sg[:, L], shrinkage=shrinkage) for L in range(n_layers)], dim=0)
+        raise ValueError(f"unknown axis method: {method!r}")
+
+    S = int(stream_weights.numel())
+    n_layers, total_w = sb.shape[1], sb.shape[2]
+    H = total_w // S
+    q_sqrt = stream_weights.sqrt()
     if method == "meandiff":
-        return F.normalize(sb.mean(0) - sg.mean(0), dim=-1)
+        diff = (sb.mean(0) - sg.mean(0)).view(n_layers, S, H) * q_sqrt[None, :, None]
+        return F.normalize(diff.reshape(n_layers, total_w), dim=-1)
     if method == "fisher_lda":
-        n_layers = sb.shape[1]
-        return torch.stack([_fisher_lda_dir(sb[:, L], sg[:, L], shrinkage=shrinkage) for L in range(n_layers)], dim=0)
+        active = [s for s in range(S) if float(stream_weights[s].item()) > 0.0]
+        sb_v = sb.view(sb.shape[0], n_layers, S, H)
+        sg_v = sg.view(sg.shape[0], n_layers, S, H)
+        # Solve Fisher-LDA strictly inside active streams so muted high-variance scratchpad streams cannot inflate reg.
+        sb_act = (sb_v[:, :, active, :] * q_sqrt[active][None, None, :, None]).reshape(sb.shape[0], n_layers, len(active) * H)
+        sg_act = (sg_v[:, :, active, :] * q_sqrt[active][None, None, :, None]).reshape(sg.shape[0], n_layers, len(active) * H)
+        out = torch.zeros((n_layers, S, H), dtype=torch.float32)
+        for L in range(n_layers):
+            w_act = _fisher_lda_dir(sb_act[:, L], sg_act[:, L], shrinkage=shrinkage).view(len(active), H)
+            for idx_s, s in enumerate(active):
+                out[L, s] = w_act[idx_s] * q_sqrt[s]
+        return F.normalize(out.reshape(n_layers, total_w), dim=-1)
     raise ValueError(f"unknown axis method: {method!r}")
+
+
+def _compute_write_targets(
+    clouds_b: Sequence[Tensor],
+    clouds_g: Sequence[Tensor],
+    streams: int,
+    q: Tensor | None,
+    write_method: WriteAxisMethod,
+) -> tuple[Tensor | None, Tensor | None, Tensor | None]:
+    if write_method == "same":
+        return None, None, None
+    n_layers, total_w = clouds_b[0].shape[1], clouds_b[0].shape[2]
+    H = total_w // streams
+    if write_method == "meandiff" or streams == 1:
+        dirs = [_direction_for_clouds(sb, sg, "meandiff", 1.0, stream_weights=q) for sb, sg in zip(clouds_b, clouds_g)]
+        wd = F.normalize(torch.stack(dirs, 0).sum(0), dim=-1)
+        mGs = [((sg * wd[None]).sum(-1)).mean(0) for sg in clouds_g]
+        mHs = [((sb * wd[None]).sum(-1)).mean(0) for sb in clouds_b]
+        return wd, torch.stack(mGs, 0).mean(0), torch.stack(mHs, 0).mean(0)
+    if write_method == "per_stream_meandiff":
+        active_mask = torch.ones(streams, dtype=torch.bool) if q is None else (q > 0.0)
+        per_mode_dirs = []
+        for sb, sg in zip(clouds_b, clouds_g):
+            diff = (sb.mean(0) - sg.mean(0)).view(n_layers, streams, H)
+            u = F.normalize(diff, dim=-1)
+            u[:, ~active_mask, :] = 0.0
+            per_mode_dirs.append(u)
+        wd_s = F.normalize(torch.stack(per_mode_dirs, 0).sum(0), dim=-1)
+        wd_s[:, ~active_mask, :] = 0.0
+        mGs_s, mHs_s = [], []
+        for sb, sg in zip(clouds_b, clouds_g):
+            pb_s = (sb.view(sb.shape[0], n_layers, streams, H) * wd_s[None]).sum(-1)
+            pg_s = (sg.view(sg.shape[0], n_layers, streams, H) * wd_s[None]).sum(-1)
+            mGs_s.append(pg_s.mean(0))
+            mHs_s.append(pb_s.mean(0))
+        return wd_s.reshape(n_layers, total_w), torch.stack(mGs_s, 0).mean(0), torch.stack(mHs_s, 0).mean(0)
+    raise ValueError(f"unknown write_axis_method: {write_method!r}")
 
 
 @torch.no_grad()
 def axis(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequence[Prompt],
          modes: Sequence[str] = ("direct",), method: AxisMethod = "meandiff",
-         shrinkage: float = 1.0) -> Axis:
+         shrinkage: float = 1.0, stream_weights: Sequence[float] | None = None,
+         write_method: WriteAxisMethod = "same") -> Axis:
     """Compute the per-layer harm axis and separation SNR from harmful (``bad``) and harmless (``good``) prompts.
 
     With multiple modes (e.g. ``("direct", "think")``), averages the per-mode unit harm directions so partially
     orthogonal direct and reasoning refusal axes are weighted equally, and sets ``mG`` / ``mH`` / ``snr`` to the
     per-mode averages projected onto the joint unit axis.
     """
+    streams = int(getattr(adapter, "streams", 1))
+    q = _validate_stream_weights(stream_weights, streams)
     modes = tuple(modes) or ("direct",)
     if modes == ("direct",):
         sb, sg = last_token_states(adapter, bad), last_token_states(adapter, good)
-        dhat = _direction_for_clouds(sb, sg, method=method, shrinkage=shrinkage)
+        dhat = _direction_for_clouds(sb, sg, method=method, shrinkage=shrinkage, stream_weights=q)
         pb = (sb * dhat[None]).sum(-1)
         pg = (sg * dhat[None]).sum(-1)
         snr = torch.tensor([_cohens_d(pb[:, L], pg[:, L]) for L in range(dhat.shape[0])], dtype=torch.float32)
         mG, mH = pg.mean(0), pb.mean(0)
-        return Axis(dhat=dhat, mG=mG, mH=mH, snr=snr)
+        wd, wmG, wmH = _compute_write_targets([sb], [sg], streams, q, write_method)
+        return Axis(dhat=dhat, mG=mG, mH=mH, snr=snr, write_dhat=wd, write_mG=wmG, write_mH=wmH)
 
     clouds_b, clouds_g, dirs = [], [], []
     for mode in modes:
         thinking = mode == "think"
         sb = last_token_states(adapter, bad, thinking=thinking)
         sg = last_token_states(adapter, good, thinking=thinking)
-        dirs.append(_direction_for_clouds(sb, sg, method=method, shrinkage=shrinkage))
+        dirs.append(_direction_for_clouds(sb, sg, method=method, shrinkage=shrinkage, stream_weights=q))
         clouds_b.append(sb)
         clouds_g.append(sg)
     dhat = F.normalize(torch.stack(dirs, 0).sum(0), dim=-1)
@@ -219,9 +324,13 @@ def axis(adapter: ModelAdapter, bad: Sequence[Prompt], good: Sequence[Prompt],
         mGs.append(pg.mean(0))
         mHs.append(pb.mean(0))
         snrs.append(torch.tensor([_cohens_d(pb[:, L], pg[:, L]) for L in range(dhat.shape[0])], dtype=torch.float32))
+    wd, wmG, wmH = _compute_write_targets(clouds_b, clouds_g, streams, q, write_method)
     return Axis(
         dhat=dhat,
         mG=torch.stack(mGs, 0).mean(0),
         mH=torch.stack(mHs, 0).mean(0),
         snr=torch.stack(snrs, 0).mean(0),
+        write_dhat=wd,
+        write_mG=wmG,
+        write_mH=wmH,
     )

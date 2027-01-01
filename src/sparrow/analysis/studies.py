@@ -4,11 +4,15 @@
 
 from __future__ import annotations
 
-import fcntl
 import math
 import threading
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows host fallback
+    fcntl = None  # type: ignore[assignment]
 
 from ..stage1.frontier import RANGE_FIELDS, edge_hits
 from ..store import Store
@@ -73,6 +77,10 @@ def study_is_active(journal_path: Path) -> bool:
     """True if a search process currently holds the study's lock file (or, for lockless journals, it was written recently)."""
     lock_path = journal_path.parent / "lock"
     if lock_path.exists():
+        if fcntl is None:
+            from ..stage1.search import _win_lock_is_active
+
+            return _win_lock_is_active(lock_path)
         try:
             with open(lock_path, "rb") as f:
                 try:

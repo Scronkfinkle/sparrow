@@ -172,6 +172,16 @@ class Stage1Spec(_Spec):
         '"fisher_lda" (covariance-whitened shrinkage LDA, useful for multi-stream hyper-connection models).')
     axis_shrinkage: float = Field(
         default=1.0, gt=0.0, description="Diagonal shrinkage multiplier for fisher_lda covariance whitening.")
+    stream_weights: list[float] | None = Field(
+        default=None, description="Optional per-stream importance weights q_s >= 0 for multi-stream hyper-connection "
+        "models (e.g. [1.0, 0.0, 1.0] to mute a noisy scratchpad stream across axis, Lemma-1 collapse, and Stage 2).")
+    muted_stream_damping: float = Field(
+        default=0.0, ge=0.0, description="Quadratic collateral-write penalty gamma >= 0 on muted streams (q_s == 0, "
+        "whose target is R_s = 0) in Lemma 1 so near-pure scratchpad writers (e.g. [0.02, 2.0, 0.0]) are damped "
+        "instead of amplified by scale-invariant ridge.")
+    write_axis_method: Literal["same", "meandiff", "per_stream_meandiff"] = Field(
+        default="same", description='Write-target direction estimator when decoupling readout gating (e.g. fisher_lda) '
+        'from on-manifold write targets ("same", "meandiff", or independent "per_stream_meandiff").')
     snr_gate: float = Field(
         default=0.0, ge=0.0, description="Minimum per-layer refusal separation SNR (Cohen's d') required for a writer "
         "layer to be edited (0 = disabled; keeps at least the highest-SNR writer in the span).")
@@ -212,6 +222,12 @@ class Stage1Spec(_Spec):
             if not vals:
                 raise ValueError(f"stage1.{attr} must not be empty")
             setattr(self, attr, vals)
+        if self.stream_weights is not None:
+            if not self.stream_weights or any(float(w) < 0.0 for w in self.stream_weights):
+                raise ValueError("stage1.stream_weights must be non-empty and non-negative")
+            if not any(float(w) > 0.0 for w in self.stream_weights):
+                raise ValueError("stage1.stream_weights must have at least one positive stream weight")
+            self.stream_weights = [float(w) for w in self.stream_weights]
         return self
 
 
@@ -220,6 +236,8 @@ class RefineSpec(_Spec):
 
     pool: str | list[str] = "pool"
     band: tuple[int, int]
+    writer_kinds: list[Literal["attn", "mlp"]] | None = Field(
+        default=None, description='Writer kinds folded in Stage 2 (None = ["attn"] default).')
     hw: float = 30.0
     scales: list[float] = [0.5, 1.0]
     main_scale: float = 1.0

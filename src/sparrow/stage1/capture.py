@@ -45,6 +45,7 @@ class Capture:
     A: dict[WriterKey, Tensor]
     P: dict[int, Tensor]
     code: Tensor
+    P_write: dict[int, Tensor] = field(default_factory=dict)
     cache: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -67,11 +68,14 @@ class Capture:
         return len(self.code)
 
     def to_dict(self) -> dict:
-        return {"Z": self.Z, "A": self.A, "P": self.P, "code": self.code}
+        out = {"Z": self.Z, "A": self.A, "P": self.P, "code": self.code}
+        if self.P_write:
+            out["P_write"] = self.P_write
+        return out
 
     @classmethod
     def from_dict(cls, d: dict) -> Capture:
-        return cls(Z=d["Z"], A=d["A"], P=d["P"], code=d["code"])
+        return cls(Z=d["Z"], A=d["A"], P=d["P"], code=d["code"], P_write=d.get("P_write") or {})
 
 
 def _system(adapter: ModelAdapter, p: Prompt) -> str:
@@ -121,14 +125,25 @@ def _batches(adapter: ModelAdapter, prompts: Sequence[Prompt], n_bad: int, extra
 
 
 class _Projection(dict):
-    """A residual-probe sink that keeps only h . d^_T (cpu) instead of the whole layer output."""
+    """A residual-probe sink that keeps only h . d^_T (and optional decoupled write projections) on cpu."""
 
-    def __init__(self, dhat: Tensor):
+    def __init__(self, ax: Axis, streams: int):
         super().__init__()
-        self.dhat = dhat
+        self.dhat = ax.dhat
+        self.write_dhat = ax.write_dhat
+        self.per_stream = ax.write_dhat is not None and ax.write_mG is not None and ax.write_mG.ndim == 2
+        self.streams = streams
+        self.p_write: dict[int, Tensor] = {}
 
     def __setitem__(self, T: int, h: Tensor) -> None:
         super().__setitem__(T, (h @ self.dhat[T].to(h.device)).cpu())
+        if self.write_dhat is not None:
+            wd = self.write_dhat[T].to(h.device)
+            if self.per_stream:
+                hs = h.view(*h.shape[:-1], self.streams, -1)
+                self.p_write[T] = (hs * wd.view(self.streams, -1)).sum(-1).cpu()
+            else:
+                self.p_write[T] = (h @ wd).cpu()
 
 
 @torch.no_grad()
@@ -146,10 +161,12 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
         if set(renderings) - {"single"} else []
     single = bad + good if "single" in renderings else []
     n_bad = len(bad) if single else 0
-    S = adapter.streams
+    S = int(getattr(adapter, "streams", 1))
     Z: dict[WriterKey, list[Tensor]] = {w: [] for w in writers}
     A: dict[WriterKey, list[Tensor]] = {w: [] for w in writers}
     P: dict[int, list[Tensor]] = {T: [] for T in targets}
+    has_pw = ax.write_dhat is not None and ax.write_mG is not None
+    P_write: dict[int, list[Tensor]] = {T: [] for T in targets} if has_pw else {}
     codes = []
     bsz = batch_size or max(1, adapter.spec.batch_size // 2)
     # With extra renderings total positions exceed max_rows: thin during capture to bound host RAM.
@@ -161,7 +178,7 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
         log.info("~%d fit positions, keeping a %.2f sample while capturing", est, thin)
     for texts, keep_from, flags, legacy in _batches(adapter, single, n_bad, extra, bsz):
         wsink: dict = {}
-        psink = _Projection(ax.dhat)
+        psink = _Projection(ax, S)
         handles = adapter.residual_probe(targets, psink, positions="all")
         for w in writers:
             handles += adapter.writer_probe(w, wsink)
@@ -184,10 +201,14 @@ def capture(adapter: ModelAdapter, ax: Axis, prompts_bad: Sequence[Prompt], prom
             A[w].append(a.cpu().reshape(b * s, S)[keep])
         for T in targets:
             P[T].append(psink[T].reshape(-1)[keep])
+            if has_pw:
+                pw_t = psink.p_write[T]
+                P_write[T].append(pw_t.reshape(b * s, S)[keep] if pw_t.ndim == 3 else pw_t.reshape(-1)[keep])
     n = sum(len(x) for x in codes)
     idx = torch.randperm(n, generator=torch.Generator().manual_seed(seed))[:max_rows]
     Zo, Ao = {}, {}
     for w in writers:  # one writer at a time (peak RAM)
         Zo[w] = torch.cat(Z.pop(w))[idx]
         Ao[w] = torch.cat(A.pop(w))[idx]
-    return Capture(Z=Zo, A=Ao, P={T: torch.cat(P[T])[idx] for T in targets}, code=torch.cat(codes)[idx])
+    pw_out = {T: torch.cat(P_write[T])[idx] for T in targets} if has_pw else {}
+    return Capture(Z=Zo, A=Ao, P={T: torch.cat(P[T])[idx] for T in targets}, code=torch.cat(codes)[idx], P_write=pw_out)

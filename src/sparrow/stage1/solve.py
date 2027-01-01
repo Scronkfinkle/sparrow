@@ -69,24 +69,45 @@ def solve_writers(params: Stage1Params, spec: Stage1Spec) -> list[WriterKey]:
     return [(L, k) for L in range(T, max(T - span, -1), -1) for k in spec.writer_kinds]
 
 
+def resolve_stream_weights(
+    adapter: ModelAdapter,
+    stream_weights: list[float] | tuple[float, ...] | None,
+    dev: torch.device,
+) -> Tensor | None:
+    """Validate and move optional per-stream Lemma-1 weights ``q [S] >= 0`` onto ``dev``."""
+    if stream_weights is None:
+        return None
+    streams = int(getattr(adapter, "streams", 1))
+    if len(stream_weights) != streams:
+        raise ValueError(f"stream_weights length {len(stream_weights)} != adapter.streams {streams}")
+    q = torch.tensor([float(x) for x in stream_weights], dtype=torch.float32, device=dev)
+    if bool((q < 0).any()) or float(q.sum().item()) <= 0.0:
+        raise ValueError(f"stream_weights must be non-negative with positive sum, got {list(stream_weights)}")
+    return q
+
+
 def row_weight(cap: Capture, w: WriterKey, spec: Stage1Spec, dev: torch.device, hw: float | None = None,
-               mtw: float | None = None) -> Tensor:
+               mtw: float | None = None, reach_wt: Tensor | None = None) -> Tensor:
     """[n, 1] least-squares row weight of writer w: 1 on harmful rows, hw (default spec.harmless_weight) on harmless
-    rows, times mtw on harmless multi-turn rows, times the writer's squared stream reach if spec.weighted."""
+    rows, times mtw on harmless multi-turn rows, times the writer's (Q-weighted, gain-adjusted) squared stream reach."""
     rw = torch.where(cap.harmful, 1.0, spec.harmless_weight if hw is None else hw)
     if mtw:
         rw = rw * torch.where(cap.multiturn, mtw, 1.0)
     rw = rw.to(dev)[:, None]
     if spec.weighted:
-        rw = rw * (cap.A[w].to(dev) ** 2).sum(1, keepdim=True).clamp_min(1e-6)
+        wt = (cap.A[w].to(dev) ** 2).sum(1, keepdim=True).clamp_min(1e-6) if reach_wt is None else reach_wt
+        rw = rw * wt
     return rw
 
 
-def _gram(cap: Capture, w: WriterKey, spec: Stage1Spec, dev: torch.device) -> Tensor:
+def _gram(cap: Capture, w: WriterKey, spec: Stage1Spec, dev: torch.device,
+          reach_wt: Tensor | None = None, extra_key: Any = None) -> Tensor:
     """Gram matrix of writer w at the default row weight (float64 cpu), cached on the capture."""
-    key = ("gram", w, spec.harmless_weight, spec.weighted)
+    key = ("gram", w, spec.harmless_weight, spec.weighted) if extra_key is None else (
+        "gram", w, spec.harmless_weight, spec.weighted, extra_key
+    )
     if key not in cap.cache:
-        z = cap.Z[w].to(dev, torch.float32) * row_weight(cap, w, spec, dev).sqrt()
+        z = cap.Z[w].to(dev, torch.float32) * row_weight(cap, w, spec, dev, reach_wt=reach_wt).sqrt()
         cap.cache[key] = (z.T @ z).double().cpu()
     return cap.cache[key]
 
@@ -114,7 +135,7 @@ def _null_space(cap: Capture, w: WriterKey, share: float, dev: torch.device) -> 
 
 @torch.no_grad()
 def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, spec: Stage1Spec,
-          device: torch.device | str | None = None) -> dict[WriterKey, Tensor]:
+          device: torch.device | str | None = None, *, clamp_decoupled_excess: bool = True) -> dict[WriterKey, Tensor]:
     """dW [out, in] (float32, on device) of every writer for one parameter set."""
     T, lam = params.target_layer, params.strength
     if T not in cap.P:
@@ -134,18 +155,51 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
     missing = [w for w in writers if w not in cap.Z]
     if missing:
         raise ValueError(f"writers {missing} were not captured")
-    dev, S = torch.device(device) if device is not None else default_device(), adapter.streams
-    dh = ax.dhat[T].to(dev).view(S, -1)
+    dev = torch.device(device) if device is not None else default_device()
+    S = int(getattr(adapter, "streams", 1))
+    q = resolve_stream_weights(adapter, spec.stream_weights, dev)
+    mute_damp = float(getattr(spec, "muted_stream_damping", 0.0) or 0.0)
+    q_denom = (
+        torch.where(q > 0.0, q, torch.full_like(q, mute_damp))
+        if (q is not None and mute_damp > 0.0)
+        else q
+    )
+    gate_mask = (ax.sigma(cap.P[T], T) > params.gate).float().to(dev) if params.gate > 0 else None
     # target change of layer T's output, per stream: R [n, S, H]; gated tokens keep a zero target
-    coeff = -lam * (cap.P[T] - ax.mG[T])
-    if params.gate > 0:
-        sigma = ax.sigma(cap.P[T], T)
-        coeff = coeff * (sigma > params.gate).float()
-    coeff = coeff.to(dev)
-    R = coeff[:, None, None] * dh[None]
+    if ax.write_dhat is not None and ax.write_mG is not None and T in cap.P_write:
+        dh = ax.write_dhat[T].to(dev).view(S, -1)
+        pw = cap.P_write[T].to(dev)
+        mg_w = ax.write_mG[T].to(dev)
+        if mg_w.ndim == 1:  # per-stream independent affine shift: pw [n, S], mg_w [S]
+            excess = pw - mg_w[None, :]
+            if clamp_decoupled_excess:
+                excess = excess.clamp_min(0.0)
+            c_s = -lam * excess
+            if gate_mask is not None:
+                c_s = c_s * gate_mask[:, None]
+            R = c_s[:, :, None] * dh[None, :, :]
+        else:
+            excess_1d = pw - mg_w
+            if clamp_decoupled_excess:
+                excess_1d = excess_1d.clamp_min(0.0)
+            coeff = -lam * excess_1d
+            if gate_mask is not None:
+                coeff = coeff * gate_mask
+            R = coeff[:, None, None] * dh[None]
+    else:
+        dh = ax.dhat[T].to(dev).view(S, -1)
+        coeff = -lam * (cap.P[T].to(dev) - ax.mG[T].to(dev))
+        if gate_mask is not None:
+            coeff = coeff * gate_mask
+        R = coeff[:, None, None] * dh[None]
     dWs: dict[WriterKey, Tensor] = {}
     gains = {w: adapter.gain(w, T, device=dev) for w in writers}
     stream_gains = {w: adapter.stream_gain(w, T, device=dev) for w in writers}
+    q_key = (
+        (tuple(spec.stream_weights), mute_damp)
+        if (spec.stream_weights is not None and mute_damp > 0.0)
+        else (tuple(spec.stream_weights) if spec.stream_weights is not None else None)
+    )
 
     def contrib(w: WriterKey, z: Tensor, dW: Tensor) -> Tensor:  # [n, H] change of layer T's output per unit reach
         c = z @ dW.T
@@ -155,6 +209,20 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
     mtw = params.multiturn_weight or None
     for _ in range(spec.passes):
         for w in writers:
+            a = cap.A[w].to(dev)
+            if stream_gains[w] is not None:
+                a = a * stream_gains[w][None, :]
+            if q is None:
+                wt_active = (a**2).sum(1, keepdim=True)
+                wt_raw = wt_active
+            else:
+                wt_active = ((a * q[None, :]) * a).sum(1, keepdim=True)
+                wt_raw = wt_active if q_denom is q else ((a * q_denom[None, :]) * a).sum(1, keepdim=True)
+            if q is not None and float(wt_active.max().item()) <= 1e-12:
+                # Writer reaches only muted scratchpad stream(s): exact ridge minimizer is identically zero.
+                dWs[w] = torch.zeros((R.shape[2], cap.Z[w].shape[1]), dtype=torch.float32)
+                del a, wt_active, wt_raw
+                continue
             z = cap.Z[w].to(dev, torch.float32)
             if spec.benign_null > 0:  # solve on inputs without the benign principal directions
                 U = _null_space(cap, w, spec.benign_null, dev)
@@ -163,25 +231,31 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
                     z = z - (z @ Ud) @ Ud.T
                     del Ud
                 del U
-            a = cap.A[w].to(dev)
-            if stream_gains[w] is not None:
-                a = a * stream_gains[w][None, :]
             if w in dWs:
                 dW_prev = dWs[w].to(dev) if dWs[w].device != dev else dWs[w]
                 R += a[:, :, None] * contrib(w, z, dW_prev)[:, None, :]
                 del dW_prev
-            wt = (a**2).sum(1, keepdim=True).clamp_min(1e-6)
-            y = (a[:, :, None] * R).sum(1) / wt
-            rw = row_weight(cap, w, spec, dev, hw or spec.harmless_weight, mtw) if mtw else \
-                row_weight(cap, w, spec, dev, hw)
+            wt = wt_raw.clamp_min(1e-12)
+            if q is None:
+                y = (a[:, :, None] * R).sum(1) / wt
+            else:
+                y = ((a * q[None, :])[:, :, None] * R).sum(1) / wt
+            custom_reach = stream_gains[w] is not None or q is not None
+            r_wt = wt_raw if custom_reach else None
+            rw = (
+                row_weight(cap, w, spec, dev, hw or spec.harmless_weight, mtw, reach_wt=r_wt)
+                if mtw
+                else row_weight(cap, w, spec, dev, hw, reach_wt=r_wt)
+            )
             zw = z * rw
             if hw is None and mtw is None and not spec.benign_null > 0:
-                K = _gram(cap, w, spec, dev).to(dev, copy=True)
+                extra = (T, q_key) if custom_reach else None
+                K = _gram(cap, w, spec, dev, reach_wt=r_wt, extra_key=extra).to(dev, copy=True)
             else:
                 K = (zw.T @ z).double()
             reg = spec.ridge_alpha * K.trace() / len(K)
             rhs = (zw.T @ y).double()
-            del zw, rw, y, wt
+            del zw, rw, y, wt, wt_active, wt_raw
             g = gains[w]
             if g is None:
                 K.diagonal().add_(reg)
@@ -200,7 +274,7 @@ def solve(adapter: ModelAdapter, ax: Axis, cap: Capture, params: Stage1Params, s
             del z, a, dW
     if not math.isfinite(float(R.norm())):
         log.warning("stage-1 solve: non-finite residual for %s", params)
-    del R, dh, coeff
+    del R, dh
     gains.clear()
     stream_gains.clear()
     if dev.type == "cuda":
